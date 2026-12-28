@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Colour roles and formulas from VyManager (GPL-3.0), with another hue */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--critical);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--primary);
+  --color-sidebar: var(--sidebar);
+  --color-good: var(--good);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+  --color-some: var(--some);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+}
+
+:root {
+  color-scheme: light;
+  --background: oklch(0.975 0.006 220);
+  --foreground: oklch(0.18 0.02 230);
+  --card: oklch(1 0 0);
+  --primary: oklch(0.52 0.11 220);
+  --primary-foreground: oklch(0.98 0.01 220);
+  --muted: oklch(0.945 0.01 220);
+  --muted-foreground: oklch(0.46 0.02 230);
+  --accent: oklch(0.92 0.025 220);
+  --border: oklch(0.80 0.02 220 / 60%);
+  --sidebar: oklch(0.99 0.004 220);
+  --good: #007a15;
+  --warning: #9a6200;
+  --critical: #c92f30;
+  --some: #1b64be;
+  --series-1: #257de0;
+  --series-2: #f47230;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.155 0.015 230);
+  --foreground: oklch(0.94 0.008 220);
+  --card: oklch(0.195 0.018 230);
+  --primary: oklch(0.72 0.12 215);
+  --primary-foreground: oklch(0.16 0.02 230);
+  --muted: oklch(0.24 0.02 230);
+  --muted-foreground: oklch(0.70 0.02 225);
+  --accent: oklch(0.28 0.035 225);
+  --border: oklch(0.55 0.03 225 / 30%);
+  --sidebar: oklch(0.135 0.015 230);
+  --good: #3cc552;
+  --warning: #fbb315;
+  --critical: #f0696a;
+  --some: #6aabf1;
+  --series-1: #338ced;
+  --series-2: #e76624;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  button {
+    cursor: pointer;
+  }
+}

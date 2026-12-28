@@ -55,6 +55,9 @@ class Prometheus:
         try:
             with urllib.request.urlopen(url, timeout=self.timeout) as r:
                 answer = json.load(r)
+        except urllib.error.HTTPError as e:
+            e.close()
+            raise StatsError(f'Prometheus refuses the query (status {e.code})') from None
         except (OSError, ValueError) as e:
             # The address may be internal: only the kind of problem goes to the browser
             raise StatsError(f'Prometheus does not answer ({type(e).__name__})') from None

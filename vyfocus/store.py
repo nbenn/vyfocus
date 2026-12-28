@@ -28,7 +28,8 @@ class Store:
 
     def add(self, tree):
         """Stores a config unless it is the same as the newest one -> (id, is it new)"""
-        text = json.dumps(strip(tree), sort_keys=True)
+        tree = strip(tree)
+        text = json.dumps(tree, sort_keys=True)
         digest = hashlib.sha256(text.encode()).hexdigest()[:12]
         newest = next(iter(self.versions()), None)
         if newest and newest['id'].endswith(digest):

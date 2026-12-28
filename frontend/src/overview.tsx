@@ -1,0 +1,159 @@
+/** Start page: live numbers if there is a Prometheus, and what deserves a look */
+import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick, Network, Route, Server, ShieldCheck, Timer, Waypoints } from "lucide-react"
+import { type ReactNode, useEffect, useState } from "react"
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
+import { zoneTitle } from "./access"
+import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic } from "./data"
+import { cn } from "./lib/utils"
+import { BgpState } from "./pages"
+import { Choice, Mono, Nothing, Section } from "./parts"
+
+export function OverviewPage({ model, stats, live, error }: { model: Model; stats: Stats | null; live: boolean; error: string }) {
+  const rules = model.access ? Object.values(model.access).flatMap((a) => Object.values(a.rulesets)).reduce((n, s) => n + s.rules.length, 0) : 0
+  const share = (a: number | null, b: number | null) => (a != null && b ? (100 * a) / b : null)
+  const memory = stats && share(stats.memory_used, stats.memory_total)
+  const bgp = model.routing.bgp?.neighbors ?? []
+  return (
+    <div className="space-y-6">
+      {error && <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">No live numbers: {error}</p>}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {stats ? <>
+          <Tile icon={<Timer />} label="Running for" value={duration(stats.uptime)} />
+          <Tile icon={<Cpu />} label="Processor" value={stats.cpu == null ? "–" : `${Math.round(stats.cpu)} %`} share={stats.cpu} text={stats.load != null ? `load ${stats.load.toFixed(2)}, ${stats.cores} cores` : ""} />
+          <Tile icon={<MemoryStick />} label="Memory" value={memory == null ? "–" : `${Math.round(memory)} %`} share={memory} text={`${bytes(stats.memory_used)} of ${bytes(stats.memory_total)}`} />
+          <Tile icon={<Waypoints />} label="Connections" value={stats.connections?.toLocaleString() ?? "–"} share={share(stats.connections, stats.connections_max)} text={stats.connections_max ? `of ${stats.connections_max.toLocaleString()}` : ""} />
+        </> : <>
+          <Tile icon={<Network />} label="Zones" value={model.zones.filter((z) => z.real).length} href="#access" />
+          <Tile icon={<ShieldCheck />} label="Firewall rules" value={rules} href="#rules" />
+          <Tile icon={<Server />} label="Fixed addresses" value={model.dhcp.flatMap((d) => d.subnets).reduce((n, s) => n + s.hosts.length, 0)} href="#dhcp" />
+          <Tile icon={<KeyRound />} label="WireGuard peers" value={model.wireguard.reduce((n, w) => n + w.peers.length, 0)} href="#vpn" />
+        </>}
+      </div>
+      {live && stats && <TrafficCard model={model} stats={stats} />}
+      <div className="grid gap-6 xl:grid-cols-2">
+        <Attention model={model} />
+        {bgp.length > 0 && stats && Object.keys(stats.bgp_up).length > 0 ? (
+          <Section title="BGP neighbours" icon={<Route />}>
+            <div className="divide-y">{bgp.map((n) => <div key={n.address} className="flex items-center justify-between gap-4 py-2 text-sm"><span>{n.description || n.address} <Mono className="text-muted-foreground">{n.description && n.address}</Mono></span><BgpState address={n.address} stats={stats} /></div>)}</div>
+          </Section>
+        ) : <Zones model={model} />}
+      </div>
+    </div>
+  )
+}
+
+function Tile(props: { icon: ReactNode; label: string; value: ReactNode; text?: string; share?: number | null; href?: string }) {
+  const Tag = props.href ? "a" : "div"
+  const high = (props.share ?? 0) > 90
+  return (
+    <Tag href={props.href} className={cn("rounded-xl border border-border/50 bg-card p-5 shadow-sm transition-shadow", props.href && "hover:shadow-md")}>
+      <div className="flex items-center gap-2 text-sm text-muted-foreground [&_svg]:size-4 [&_svg]:text-primary">{props.icon}{props.label}</div>
+      <div className="mt-2 flex items-center gap-2 text-2xl font-semibold">{props.value}{high && <AlertTriangle className="size-5 text-critical" aria-label="high" />}</div>
+      {props.share != null && <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", high ? "bg-critical" : "bg-primary")} style={{ width: `${Math.min(100, Math.max(1, props.share))}%` }} /></div>}
+      {props.text && <div className="mt-2 text-xs text-muted-foreground">{props.text}</div>}
+    </Tag>
+  )
+}
+
+const SPANS: [string, string][] = [["1h", "1 h"], ["6h", "6 h"], ["24h", "24 h"], ["7d", "7 d"]]
+
+function TrafficCard({ model, stats }: { model: Model; stats: Stats }) {
+  const known = model.networks.filter((n) => n.interface in stats.rx && !n.disabled && n.type !== "loopback")
+  const outside = model.zones.find((z) => z.internet)?.interfaces[0]
+  const [name, setName] = useState(known.find((n) => n.interface === outside)?.interface ?? known[0]?.interface ?? "")
+  const [span, setSpan] = useState("1h")
+  const [data, setData] = useState<Traffic | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let current = true
+    const load = () => {
+      setLoading(true)
+      get<Traffic>(`/api/traffic?span=${span}`).then((x) => current && (setData(x), setError("")), (e) => current && setError(e.message)).finally(() => current && setLoading(false))
+    }
+    load()
+    const timer = setInterval(load, 60_000)
+    return () => { current = false; clearInterval(timer) }
+  }, [span])
+  const series = data?.interfaces[name]
+  const points = data?.times.map((t, i) => ({ t, rx: series?.rx?.[i] ?? null, tx: series?.tx?.[i] ?? null })) ?? []
+  const long = span === "7d"
+  const time = (t: number) => new Date(t * 1000).toLocaleString(undefined, long ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })
+  return (
+    <Section title="Traffic" icon={<Activity />} action={
+      <div className="flex flex-wrap justify-end gap-2">
+        <Choice label="Time span" value={span} options={SPANS} onChange={setSpan} />
+        <select aria-label="Interface" value={name} onChange={(e) => setName(e.target.value)} className="h-9 max-w-56 rounded-lg border bg-card px-2 text-sm">
+          {known.map((n) => <option key={n.interface} value={n.interface}>{n.interface}{(n.description || n.zone) && ` · ${n.description || n.zone}`}</option>)}
+        </select>
+      </div>}>
+      <div className="mb-3 flex gap-6 text-sm">
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-1" /><ArrowDown className="size-4 text-muted-foreground" />received <b className="tabular-nums">{bits(stats.rx[name])}</b></span>
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-2" /><ArrowUp className="size-4 text-muted-foreground" />sent <b className="tabular-nums">{bits(stats.tx[name])}</b></span>
+      </div>
+      {error ? <Nothing>{error}</Nothing> : data && !series ? <Nothing>No data for this interface.</Nothing> : (
+        <div className={cn("h-64 transition-opacity", loading && "opacity-60")}>
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={points} margin={{ top: 4, right: 8, left: 8, bottom: 0 }}>
+              <CartesianGrid vertical={false} stroke="var(--border)" />
+              <XAxis dataKey="t" tickFormatter={time} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} axisLine={false} tickLine={false} minTickGap={50} />
+              <YAxis tickFormatter={bits} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} axisLine={false} tickLine={false} width={80} domain={[0, "auto"]} />
+              <Tooltip cursor={{ stroke: "var(--muted-foreground)", strokeWidth: 1 }} content={({ active, payload, label }) => !active || !payload?.length ? null : (
+                <div className="rounded-lg border bg-card p-2.5 text-xs shadow-md">
+                  <div className="mb-1 text-muted-foreground">{time(Number(label))}</div>
+                  {payload.map((p) => <div key={String(p.dataKey)} className="flex items-center gap-2"><span className="h-0.5 w-3" style={{ background: p.color }} /><b className="tabular-nums">{bits(p.value as number)}</b><span className="text-muted-foreground">{p.dataKey === "rx" ? "received" : "sent"}</span></div>)}
+                </div>)} />
+              <Line dataKey="rx" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line dataKey="tx" stroke="var(--series-2)" strokeWidth={2} dot={false} isAnimationActive={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </Section>
+  )
+}
+
+function Zones({ model }: { model: Model }) {
+  return (
+    <Section title="Zones" icon={<ShieldCheck />}>
+      {!model.zones.length ? <Nothing>This config has no firewall zones.</Nothing> :
+        <div className="divide-y">{model.zones.map((z) => <a key={z.name} href="#access" className="flex justify-between gap-4 py-2 text-sm hover:text-primary"><span className="font-medium">{zoneTitle(z, z.name)}</span><Mono className="text-right text-muted-foreground">{z.interfaces.join(", ")}</Mono></a>)}</div>}
+    </Section>
+  )
+}
+
+/** Things in the config that are probably not intended */
+function notes(model: Model) {
+  const out: { text: ReactNode; href: string }[] = []
+  const free = model.networks.filter((n) => n.filtered && !n.zone).map((n) => n.interface)
+  if (model.zones.length && free.length) out.push({ text: <>In no zone: <Mono>{free.join(", ")}</Mono>. Every zone may send there unfiltered.</>, href: "#access" })
+  if (model.zones.length && !model.zones.some((z) => z.local && z.real)) out.push({ text: "There is no local zone, so the zones don't protect the router itself.", href: "#access" })
+  for (const family of ["ipv4", "ipv6"] as Family[]) {
+    const access = model.access?.[family]
+    if (!access) continue
+    const v = family === "ipv4" ? "" : " (IPv6)"
+    const count = (test: (c: Cell) => boolean) => access.cells.filter(test).length
+    const unclear = count((c) => c.kind === "unclear"), lost = count((c) => c.replies_blocked.length > 0), cautions = count((c) => c.cautions.length > 0)
+    if (unclear) out.push({ text: `${unclear} pairs of zones are unclear${v}: the config has something there that vyfocus does not interpret.`, href: "#access" })
+    if (cautions) out.push({ text: `${cautions} pairs of zones have a caution${v}.`, href: "#access" })
+    if (lost) out.push({ text: `${lost} pairs of zones lose the replies to allowed connections${v}.`, href: "#access" })
+    for (const set of Object.values(access.rulesets)) {
+      if (!set.used) { out.push({ text: <>Rule set <Mono>{set.name}</Mono>{v} is not used.</>, href: "#rules" }); continue }
+      const reached = new Set(access.cells.flatMap((c) => c.reached[set.name] ?? []))
+      const idle = set.rules.filter((r) => !r.disabled && !reached.has(r.number) && (!r.states.length || r.states.includes("new"))).map((r) => r.number)
+      if (idle.length) out.push({ text: <>Rule {idle.join(", ")} of <Mono>{set.name}</Mono>{v} never applies: earlier rules already decide.</>, href: "#rules" })
+    }
+  }
+  for (const g of model.groups.filter((g) => !g.members.length && g.note.startsWith("empty"))) out.push({ text: <>Group <Mono>{g.name}</Mono> is empty.</>, href: "#rules" })
+  return out
+}
+
+function Attention({ model }: { model: Model }) {
+  const found = notes(model)
+  return (
+    <Section title="Worth a look" icon={<AlertTriangle />}>
+      {!found.length ? <Nothing>Nothing unusual found in the config.</Nothing> :
+        <ul className="divide-y">{found.map((n, i) => <li key={i}><a href={n.href} className="block py-2 text-sm hover:text-primary">{n.text}</a></li>)}</ul>}
+    </Section>
+  )
+}
