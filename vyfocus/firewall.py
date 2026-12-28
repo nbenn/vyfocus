@@ -87,6 +87,13 @@ def _known(box):
     return box._replace(conditions=frozenset(c for c in box.conditions if not c[0].startswith('?')))
 
 
+def answers(boxes):
+    """The replies to these packets"""
+    return [b._replace(source=b.destination, destination=b.source, source_port=b.destination_port,
+                       destination_port=b.source_port, icmp=p.ICMP_TYPES, inbound=b.outbound, outbound=b.inbound,
+                       conditions=frozenset()) for b in boxes]
+
+
 def interface_in(pattern, name):
     return name.startswith(pattern[:-1]) if pattern.endswith('*') else pattern == name
 
@@ -199,10 +206,7 @@ class Firewall:
         if 'accept' in policy:
             return []
         back = self.access(access.target, access.source, access.family, 'established').allowed if not policy else []
-        answers = [b._replace(source=b.destination, destination=b.source, source_port=b.destination_port,
-                              destination_port=b.source_port, icmp=p.ICMP_TYPES, inbound=b.outbound,
-                              outbound=b.inbound, conditions=frozenset()) for b in access.allowed]
-        return p.minus(answers, back)
+        return p.minus(answers(access.allowed), back)
 
     def _cautions(self, source, target, family):
         """Things outside the zones that can block traffic as well"""
@@ -321,21 +325,21 @@ def sorted_rules(ruleset):
 # --- interfaces ------------------------------------------------------------
 
 def interfaces(tree):
-    """All interfaces with their VLANs: name, type, parent, vlan, node, vrf, carries_traffic"""
+    """All interfaces with their VLANs"""
     out = []
 
-    def add(kind, name, node, parent='', vlan='', off=False):
+    def add(kind, name, node, path, vlan='', off=False):
         off = off or 'disable' in node
         vrf = next(iter(node.get('vrf', {})), '')
         own_address = bool(node.get('address') or node.get('ipv6', {}).get('address'))
-        out.append({'name': name, 'type': kind, 'parent': parent, 'vlan': vlan, 'node': node, 'vrf': vrf, 'off': off,
+        out.append({'name': name, 'type': kind, 'path': path, 'vlan': vlan, 'node': node, 'vrf': vrf, 'off': off,
                     'carries_traffic': not off and (own_address or kind in ('pppoe', 'openvpn', 'sstpc', 'wwan'))
                     and kind not in ('loopback', 'dummy')})
         for vif in ('vif', 'vif-s', 'vif-c'):
             for number, sub in node.get(vif, {}).items():
-                add(kind, f'{name}.{number}', sub, name, number, off)
+                add(kind, f'{name}.{number}', sub, path + (vif, number), number, off)
 
     for kind, names in tree.get('interfaces', {}).items():
         for name, node in names.items():
-            add(kind, name, node)
+            add(kind, name, node, ('interfaces', kind, name))
     return out
