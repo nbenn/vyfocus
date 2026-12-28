@@ -95,11 +95,12 @@ class Names:
 # --- boxes as text ---------------------------------------------------------
 
 def describe_numbers(numbers, everything, show):
-    """[] for everything, else (not, texts), whichever way is shorter"""
+    """(not, texts): no texts for everything, "all but ..." if that covers more than half"""
     if numbers == everything:
         return False, []
-    texts, others = show(numbers), show(p.subtract(everything, numbers))
-    return (True, others) if len(others) < len(texts) else (False, texts)
+    if sum(b - a + 1 for a, b in numbers) * 2 > everything[0][1]:
+        return True, show(p.subtract(everything, numbers))
+    return False, show(numbers)
 
 
 def describe_service(box, family):
@@ -234,10 +235,12 @@ def access_table(firewall, names, family):
             'from': a.name, 'to': b.name, 'kind': access.kind, 'ruleset': access.ruleset, 'reason': access.reason,
             'reached': reached, 'unclear': sorted(unclear), 'cautions': access.cautions,
             'denied_with': sorted({o.verdict for o in access.outcomes if o.verdict in ('drop', 'reject')}),
-            'allowed': [describe_box(x, access, names) for x in p.simplify(access.allowed)]
+            'allowed': [describe_box(x, access, names) for x in p.simplify(access.allowed, family)]
             if access.kind != 'all' else [],
+            'blocked': [describe_box(x, access, names) for x in p.simplify(access.boxes('drop', 'reject'), family)]
+            if access.kind == 'except' else [],
             'replies_blocked': [box_text(describe_box(x, firewall.access(b, a, family), names))
-                                for x in p.simplify([_known(x) for x in firewall.replies(access)])][:5]})
+                                for x in p.simplify([_known(x) for x in firewall.replies(access)], family)][:5]})
     return {'rulesets': rulesets, 'cells': cells}
 
 

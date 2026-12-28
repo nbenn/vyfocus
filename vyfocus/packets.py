@@ -128,8 +128,35 @@ def common(boxes, others):
     return [both for a in boxes for b in others if (both := box_intersect(a, b))]
 
 
-def simplify(boxes):
-    """The same packets in fewer boxes: joins boxes that differ in one field"""
+def simplify(boxes, family):
+    """The same packets in fewer and larger boxes, which may overlap: easier to read"""
+    boxes = _joined(boxes)
+    if len(boxes) > 60:
+        return boxes  # would take too long
+    boxes = _joined([_widen(b, boxes, family) for b in boxes])
+    out = []
+    for i, box in enumerate(boxes):
+        if minus([box], out + boxes[i + 1:]):
+            out.append(box)
+    return out
+
+
+def _widen(box, boxes, family):
+    """Drops every restriction that isn't needed to stay within `boxes`"""
+    for condition in sorted(box.conditions):
+        wider = box._replace(conditions=box.conditions - {condition})
+        if not minus([wider], boxes):
+            box = wider
+    whole = everything(family)
+    for field in ('source_port', 'destination_port', 'icmp', 'protocol', 'source', 'destination'):
+        wider = box._replace(**{field: getattr(whole, field)})
+        if wider != box and not minus([wider], boxes):
+            box = wider
+    return box
+
+
+def _joined(boxes):
+    """Joins boxes that differ in one field"""
     boxes = list(dict.fromkeys(boxes))
     joined = True
     while joined:
@@ -183,10 +210,12 @@ def show_addresses(numbers, family):
     out = []
     for first, last in numbers:
         nets = list(ipaddress.summarize_address_range(kind(first), kind(last)))
-        if len(nets) > 1:
+        if last - first < 3:
+            out += [str(kind(n)) for n in range(first, last + 1)]
+        elif len(nets) > 1:
             out.append(f'{kind(first)}-{kind(last)}')
         else:
-            out.append(str(nets[0]).removesuffix('/32' if family == 'ipv4' else '/128'))
+            out.append(str(nets[0]))
     return out
 
 

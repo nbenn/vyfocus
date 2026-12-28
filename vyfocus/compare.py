@@ -49,7 +49,7 @@ def _pair(before, after, pair, family, names, out):
     title = {'from': (sides[1] or sides[0]).source.name, 'to': (sides[1] or sides[0]).target.name, 'family': family}
 
     def report(kind, boxes, i):
-        for box in p.simplify(boxes):
+        for box in p.simplify(boxes, family):
             described = describe_box(box, sides[i], names[i])
             out[kind].append(title | {'text': box_text(described), 'packets': described})
     more, less = p.minus(allowed[1], allowed[0]), p.minus(allowed[0], allowed[1])

@@ -4,7 +4,7 @@ import ipaddress
 import random
 import unittest
 
-from test.helpers import ZONES, ask, config, kind, rules
+from test.helpers import ZONES, ask, config, kind, packet, rules
 from vyfocus import packets as p
 from vyfocus.firewall import NO_ZONE, ROUTER, Firewall
 
@@ -396,14 +396,15 @@ class AgainstSimpleInterpreter(unittest.TestCase):
             cfg['firewall']['ipv4'] = {'name': sets}
             fw = Firewall(cfg)
             outcomes = fw.access(fw.zone('lan'), fw.zone('dmz'), 'ipv4').outcomes
+            shown = p.simplify([o.box for o in outcomes if o.verdict == 'accept'], 'ipv4')
             for _ in range(40):
                 pkt = {'proto': r.choice(['tcp', 'udp', 'icmp']), 'src': f'192.0.2.{r.randrange(16)}',
                        'dport': r.choice([79, 80, 81, 443, 5000])}
                 want = self.interpret(sets, 'A', pkt) or 'accept'
-                from test.helpers import packet
                 point = p.Box(**{**packet(**pkt), 'inbound': frozenset({'eth1'}), 'outbound': frozenset({'eth2'})})
                 got = [o.verdict for o in outcomes if p.box_intersect(o.box, point)]
                 self.assertEqual(got, [want], (run, pkt, sets))
+                self.assertEqual(bool(p.common(shown, [point])), want == 'accept', (run, pkt, sets))
 
 
 if __name__ == '__main__':
