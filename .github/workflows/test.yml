@@ -1,0 +1,36 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Tests without any packages
+        run: python3 -m unittest discover -s test -t .
+
+      - name: Tests with the server
+        run: |
+          python3 -m pip install -q '.[test]'
+          python3 -m unittest discover -s test -t .
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build vyfocus.pyz and use it
+        run: |
+          bash scripts/build.sh
+          python3 vyfocus.pyz report examples/home.set -o report.html
+          grep -q 'id="data"' report.html
+
+      - name: Build the image
+        run: docker build -t vyfocus .

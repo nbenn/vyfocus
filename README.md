@@ -1,0 +1,113 @@
+# vyfocus
+
+Shows what a VyOS config does: who may reach what, why, and what changes when you edit it. Read-only: it never talks to the router.
+
+![Table of zones](docs/access.png)
+
+- **Who may reach what**: one table of all firewall zones, for IPv4 and IPv6. It is computed from the whole path of a packet (state policy, base chains, zone rule sets, jumps), not only looked up by rule set name.
+- **The rules behind each cell**, with group members and host names filled in.
+- **Everything else in the config**: networks, NAT, DHCP, DNS, NTP, WireGuard, static routes and BGP. Settings that vyfocus doesn't know are listed as they are, never dropped.
+- **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
+- **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
+
+Secrets (passwords, keys, tokens) are removed as the first step, before anything is shown or stored.
+
+| | |
+|---|---|
+| ![Overview](docs/overview.png) | ![Rules behind a cell](docs/rules.jpg) |
+
+## Report as a file
+
+Download `vyfocus.pyz` from the [releases](https://github.com/nbenn/vyfocus/releases). It needs Python 3.11 or newer and nothing else.
+
+```bash
+python3 vyfocus.pyz report config.boot -o report.html
+```
+
+The result is one HTML file that works without a server and loads nothing from the network. `-f md` writes Markdown, `-f json` the data.
+
+A config can be the output of `show configuration json` (best, because VyOS itself does the parsing), the `config.boot` file, or `set` commands. To try it, use [examples/home.set](examples/home.set).
+
+## Compare
+
+```console
+$ python3 vyfocus.pyz compare examples/home.set examples/home-changed.set
+newly allows: things -> lan, tcp 445, from all but 192.0.2.80 (scanner), to 192.0.2.10 (nas)
+newly allows: guest -> lan, tcp 631, from any, to 192.0.2.12
+no longer allows: lan, vpn, guest -> servers, tcp 22, from 192.0.2.192, ...
+
+changed settings:
+  - firewall group network-group TRUSTED network 192.0.2.192/27
+  ...
+```
+
+The exit code is 0 if nothing changed, 1 if something did and 2 on errors. With `--access`, only a change of who may reach what counts, so a CI job can ask for a second look at exactly those changes.
+
+## Web version
+
+One container, no database. [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is an example for k3s; with Docker:
+
+```bash
+docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me ghcr.io/nbenn/vyfocus
+```
+
+| Variable | |
+|---|---|
+| `VYFOCUS_TOKEN` | needed to send configs; without it, uploads are off |
+| `VYFOCUS_PROMETHEUS` | address of a Prometheus, for the live numbers (optional) |
+| `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="gateway"` |
+| `VYFOCUS_DATA` | folder for the configs, `/data` in the container |
+
+**There is no login for reading.** Put vyfocus behind whatever protects your other internal pages.
+
+**Send it a config** whenever it changes. Unchanged configs are not stored again.
+
+```bash
+python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" --data-binary @- https://vyfocus.home.example/api/config
+```
+
+`strip` is optional, since the server removes secrets too, but with it they don't leave the machine. This fits into the job that deploys your config, or into a hook on the router: [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) (not tested on a real VyOS yet).
+
+**Live numbers** come from the exporters that VyOS includes. Your Prometheus has to collect them:
+
+```
+set service monitoring prometheus node-exporter listen-address 192.0.2.1
+set service monitoring prometheus frr-exporter listen-address 192.0.2.1
+```
+
+## What it understands
+
+- VyOS 1.5 and the 2026 Stream releases, with zones under `firewall zone`. Older syntax is not supported.
+- The results follow the nftables rules that VyOS generates, checked against its source code. They are not measured on a router.
+- The table is about new connections. If the replies to an allowed connection would be blocked, the cell has a warning.
+- What depends on more than the packet (domain groups, GeoIP, time, rate limits) is shown as a condition.
+- What vyfocus does not understand in a rule makes the cell *unclear*. It never guesses.
+- NAT is listed, not computed into the table: the firewall sees the translated addresses.
+
+Ideas for later: firewalls without zones, IPsec, VRRP, and hit counters per rule, WireGuard handshakes and DHCP leases, which the exporters don't provide.
+
+## Development
+
+```bash
+python3 -m unittest discover -s test -t .
+```
+
+The core uses only the Python standard library; the server needs `pip install -e '.[test]'`. The web page is in `frontend/`. To work on it, start a Prometheus with invented numbers and the server, and then Vite:
+
+```bash
+python3 -m test.fake_prometheus
+```
+
+```bash
+VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="gateway"' vyfocus serve
+```
+
+```bash
+cd frontend && npm ci && npm run dev
+```
+
+`npm run build` writes the page to `vyfocus/web/`, where the report and the server take it from. `scripts/build.sh` builds `vyfocus.pyz`.
+
+## Licence and credits
+
+GPL-3.0. The look and some components of the web page come from [VyManager](https://github.com/Community-VyProjects/VyManager) (GPL-3.0), which can also edit the config; those are based on [shadcn/ui](https://ui.shadcn.com) (MIT). The idea comes from [pfFocus](https://github.com/TKCERT/pfFocus).

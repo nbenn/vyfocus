@@ -76,6 +76,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingTCPServer):  # HTTPServer looks up the name of the machine, which can take seconds
     allow_reuse_address = daemon_threads = True
+    request_queue_size = 50
 
 
 def serve(port=0):

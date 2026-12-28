@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vyfocus"
+description = "Read-only viewer for VyOS configs: who may reach what, and what a change does"
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = []
+
+[project.optional-dependencies]
+web = ["fastapi>=0.115", "uvicorn>=0.30"]
+test = ["vyfocus[web]", "httpx"]
+
+[project.scripts]
+vyfocus = "vyfocus.cli:main"
+
+[project.urls]
+Source = "https://github.com/nbenn/vyfocus"
+
+[tool.setuptools]
+packages = ["vyfocus"]
+
+[tool.setuptools.package-data]
+vyfocus = ["web/index.html"]
+
+[tool.setuptools.dynamic]
+version = { attr = "vyfocus.__version__" }

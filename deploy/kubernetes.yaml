@@ -1,0 +1,96 @@
+# Example for k3s or any other Kubernetes. Change the host name, the token and the Prometheus address.
+#
+#   kubectl create namespace vyfocus
+#   kubectl -n vyfocus create secret generic vyfocus --from-literal=token="$(openssl rand -hex 32)"
+#   kubectl -n vyfocus apply -f kubernetes.yaml
+#
+# vyfocus has no login: everybody who can open the page sees your firewall rules.
+# Put it behind the login that protects your other internal pages (Authelia, Authentik, oauth2-proxy, ...).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: vyfocus
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vyfocus
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: vyfocus}
+  template:
+    metadata:
+      labels: {app: vyfocus}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: vyfocus
+          image: ghcr.io/nbenn/vyfocus:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: VYFOCUS_TOKEN
+              valueFrom:
+                secretKeyRef: {name: vyfocus, key: token}
+            # Both lines are optional: without them there are no live numbers
+            - name: VYFOCUS_PROMETHEUS
+              value: http://prometheus.monitoring.svc:9090
+            - name: VYFOCUS_PROMETHEUS_LABELS
+              value: node="gateway"
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: vyfocus
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vyfocus
+spec:
+  selector: {app: vyfocus}
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: vyfocus
+spec:
+  rules:
+    - host: vyfocus.home.example
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: vyfocus
+                port: {number: 80}
