@@ -1,4 +1,4 @@
-"""What a router is doing right now: rule counters, DHCP leases, VPNs, VRRP, disk.
+"""What a router is doing right now: rule counters, DHCP leases, VPNs, VRRP, disk. And what has happened, see events.py.
 
 `collect` runs on the router and only reads. It uses the same scripts as the
 `show` commands of VyOS. `clean` keeps the fields in SHAPE and nothing else, on
@@ -8,10 +8,13 @@ A part that is missing could not be read, usually because it isn't configured.
 import json
 import re
 import subprocess
+import time
 
+from . import events
 from .config import ConfigError
 
 NUMBER, TEXT, FLAG = 'number', 'text', 'flag'
+TIMES = {'count': NUMBER, 'first': NUMBER, 'last': NUMBER}
 SHAPE = {
     'version': TEXT, 'uptime': NUMBER, 'disk': {'size': NUMBER, 'used': NUMBER},
     # Counters start at 0 whenever VyOS loads the firewall, so after every change of it
@@ -23,7 +26,13 @@ SHAPE = {
     'openvpn': [{'interface': TEXT, 'up': FLAG, 'clients': [
         {'name': TEXT, 'address': TEXT, 'tunnel': TEXT, 'since': TEXT, 'received': TEXT, 'sent': TEXT}]}],
     'vrrp': [{'group': TEXT, 'interface': TEXT, 'state': TEXT, 'priority': NUMBER, 'since': NUMBER}],
+    # Counted by hour, see events.py
+    'hours': [{'hour': NUMBER, 'interface': TEXT, **TIMES}],
+    'blocked': [{'hour': NUMBER, 'family': TEXT, 'ruleset': TEXT, 'rule': TEXT, 'in': TEXT, 'out': TEXT, 'source': TEXT,
+                 'target': TEXT, 'protocol': TEXT, 'port': TEXT, **TIMES}],
+    'events': [{'kind': TEXT, 'bad': FLAG, 'text': TEXT, **TIMES}],
 }
+EVENTS = ('hours', 'blocked', 'events')
 MOST = 20_000  # entries in a list
 OP_MODE = '/usr/libexec/vyos/op_mode/'
 HOOKS = {'FWD': 'forward', 'INP': 'input', 'OUT': 'output', 'PRE': 'prerouting'}
@@ -59,7 +68,7 @@ def run(*command):
     return done.stdout if done.returncode == 0 else None
 
 
-def collect(run=run):
+def collect(run=run, now=None):
     out = {}
     for name, part in (('version', _version), ('uptime', _uptime), ('disk', _disk), ('rules', _rules),
                        ('leases', _leases), ('wireguard', _wireguard), ('ipsec', _ipsec), ('openvpn', _openvpn),
@@ -70,7 +79,7 @@ def collect(run=run):
                 out |= clean({name: found})
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, ConfigError):
             pass  # another version of VyOS may answer differently; the other parts still count
-    return out
+    return out | clean(events.collect(run, time.time() if now is None else now))
 
 
 def _json(text):

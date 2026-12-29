@@ -6,7 +6,9 @@ import re
 import tempfile
 import time
 
+from . import events
 from .config import ConfigError, strip
+from .status import EVENTS
 
 
 class Routers:
@@ -51,12 +53,24 @@ class Store:
         return [{'id': n, 'time': int(n[:10])} for n in names]
 
     def set_status(self, status):
-        """Only the newest one is kept"""
-        self._write('status.json', {'time': int(time.time()), **status})
+        """Only the newest one is kept, but events for some days"""
+        now = time.time()
+        if any(part in status for part in EVENTS):
+            self._write('events.json', events.merge(self._read('events.json'), status, status.get('leases', []), now))
+        self._write('status.json', {'time': int(now), **{k: v for k, v in status.items() if k not in EVENTS}})
 
     def status(self):
+        return self._read('status.json')
+
+    def events(self, days=1):
+        """See events.summary; None if the router has never sent any"""
+        log = self._read('events.json')
+        return log and events.summary(log, self.load(self.versions()[0]['id']), (self.status() or {}).get('leases', []),
+                                      days, time.time())
+
+    def _read(self, name):
         try:
-            with open(os.path.join(self.folder, 'status.json'), encoding='utf-8') as f:
+            with open(os.path.join(self.folder, name), encoding='utf-8') as f:
                 return json.load(f)
         except FileNotFoundError:
             return None

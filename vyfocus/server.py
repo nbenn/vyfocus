@@ -116,6 +116,13 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
         """The last one the router has sent, or null"""
         return store(router).status()
 
+    @app.get('/api/routers/{router}/events')
+    def show_events(router: str, days: int = 1):
+        """What has happened in the last days, or null"""
+        if days not in (1, 7):
+            raise HTTPException(400, 'days is 1 or 7')
+        return store(router).events(days)
+
     async def upload(request):
         if not token:
             raise HTTPException(403, 'uploads are off: VYFOCUS_TOKEN is not set')

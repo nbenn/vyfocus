@@ -64,6 +64,7 @@ class Upload(unittest.TestCase):
             client = TestClient(create_app(folder, token='t'))
             auth = {'Authorization': 'Bearer t'}
             self.assertIsNone(client.get('/api/routers/gateway/status').json())
+            self.assertIsNone(client.get('/api/routers/gateway/events').json())
             status = collect(router(build(HOME)))
             self.assertEqual(client.post('/api/status/gateway', json=status).status_code, 401)
             self.assertEqual(client.post('/api/status/other', json=status, headers=auth).status_code, 404)
@@ -72,5 +73,8 @@ class Upload(unittest.TestCase):
             self.assertEqual(client.post('/api/status/gateway', json=status | {'more': 1}, headers=auth).status_code, 200)
             kept = client.get('/api/routers/gateway/status').json()
             self.assertGreater(kept.pop('time'), 1_700_000_000)
-            self.assertEqual(kept, status)
+            self.assertEqual(kept, {k: v for k, v in status.items() if k not in ('hours', 'blocked', 'events')})
+            events = client.get('/api/routers/gateway/events?days=7').json()
+            self.assertIn('admin logged in from 192.0.2.11', [e['text'] for e in events['events']])
+            self.assertEqual(client.get('/api/routers/gateway/events?days=99').status_code, 400)
             self.assertEqual(len(Routers(folder).get('gateway').versions()), 1)  # it is not a version of the config

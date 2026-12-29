@@ -1,5 +1,6 @@
 #!/bin/sh
-# Sends what the router is doing (rule counters, leases, VPNs, VRRP, disk) to vyfocus. Not tested on a real VyOS yet.
+# Sends what the router is doing (rule counters, leases, VPNs, VRRP, disk)
+# and what has happened (blocked packets, logins, connections) to vyfocus. Not tested on a real VyOS yet.
 #
 # On the router, next to the files of vyos-post-commit.sh:
 #   /config/scripts/vyfocus-status   this file, executable

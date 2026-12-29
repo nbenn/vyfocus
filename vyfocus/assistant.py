@@ -37,6 +37,9 @@ class Source:
     def status(self, router):
         return None
 
+    def events(self, router, days):
+        return None
+
     def tree(self, router, version=None):
         raise NotImplementedError
 
@@ -64,6 +67,9 @@ class Stored(Source):
 
     def status(self, router):
         return self.routers.get(router).status()
+
+    def events(self, router, days):
+        return self.routers.get(router).events(days)
 
     def tree(self, router, version=None):
         store = self.routers.get(router)
@@ -162,6 +168,17 @@ def server(source):
             raise ConfigError('this router has not sent its status')
         wanted = ('version', 'uptime', 'disk') if part == 'system' else (part,)
         return {'time': found['time']} | {k: found[k] for k in wanted if k in found}
+
+    @tool
+    def recent_events(router: str = '', days: int = 1, only_problems: bool = False) -> dict[str, Any]:
+        """What has happened on the router in the last 1 to 7 days. events: logins, config changes, connections up or
+        down, new devices, health. blocked: packets that the firewall has blocked, from the internet by `sources` and
+        `ports`, from `inside`, and by `rules`. Only rules and default actions that log appear there"""
+        found = source.events(pick(router), min(max(days, 1), 7))
+        if not found:
+            raise ConfigError('this router has not sent any events')
+        events = [e for e in found['events'] if e['bad'] or not only_problems]
+        return found | {'events': events[:MOST], 'more_events': max(0, len(events) - MOST)}
 
     @tool
     def compare_configs(old_router: str = '', old_version: str = '', new_router: str = '', new_version: str = '') -> str:

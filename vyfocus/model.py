@@ -219,7 +219,7 @@ def access_table(firewall, names, family):
         rulesets[name] = {
             'name': name, 'description': ', '.join(ruleset.get('description', {})),
             'default': ', '.join(ruleset.get('default-action', {})) or default,
-            'default_given': 'default-action' in ruleset,
+            'default_given': 'default-action' in ruleset, 'default_log': 'default-log' in ruleset,
             'default_jump': ', '.join(ruleset.get('default-jump-target', {})),
             'used': name in used or name not in tree.get('name', {}),
             'rules': [describe_rule(n, r, firewall.groups, family, names) for n, r in sorted_rules(ruleset)]}
@@ -428,8 +428,40 @@ def zones_section(firewall, tree):
         out.append({'name': z.name, 'interfaces': z.interfaces, 'local': z.local, 'real': z.real,
                     'internet': z.name != NO_ZONE and bool(inside) and (z.real or len(inside) == len(z.interfaces)),
                     'description': described,
-                    'default': ', '.join(node.get('default-action', {})) or ('drop' if z.real else '')})
+                    'default': ', '.join(node.get('default-action', {})) or ('drop' if z.real else ''),
+                    'default_log': 'default-log' in node})
     return sorted(out, key=lambda z: (z['local'] or z['name'] == NO_ZONE, not z['local'], z['internet']))
+
+
+def unused_groups(lines, groups):
+    """Names of groups that nothing mentions. One of another kind with the same name counts as a mention"""
+    mentioned = set()
+    for line in lines:
+        *path, name = line.replace("'", '').split()
+        own = path[:2] == ['firewall', 'group'] and path[-1] != 'include'
+        if path and not own and (path[-1].endswith('group') or path[-1] == 'include'):
+            mentioned.add(name.lstrip('!'))
+    return [g['name'] for g in groups if g['name'] not in mentioned]
+
+
+def lost_forwards(tree, nat, zones):
+    """Port forwarding from the internet that the firewall then blocks: [{number, target, decided_by}]"""
+    from .check import check  # it needs this module
+    outside = {i for z in zones if z['internet'] for i in z['interfaces']}
+    out = []
+    for rule in nat:
+        port = rule['port'] or next((i['text'] for e in rule['ports'] for i in e['items']), '')
+        if (rule['direction'] != 'destination' or rule['disabled'] or rule['exclude'] or rule['source'] or not port.isdigit()
+                or rule['interface'] not in outside or not rule['address']):
+            continue
+        try:  # some address on the internet that no config has
+            found = check(tree, '192.88.99.1', rule['address']['text'], rule['protocol'].split('_')[0], int(port))
+        except ConfigError:
+            continue
+        if found['verdict'] in ('drop', 'reject'):
+            out.append({'number': rule['number'], 'target': f"{rule['address']['name'] or rule['address']['text']} port {port}",
+                        'decided_by': found['parts'][0]['decided_by']})
+    return out
 
 
 def build(tree):
@@ -451,5 +483,7 @@ def build(tree):
     firewall_rest(reader, firewall)
     out['tables'] = tables(reader)
     out['lines'] = set_lines(tree)
+    out['unused_groups'] = unused_groups(out['lines'], out['groups'])
+    out['lost_forwards'] = lost_forwards(tree, out['nat'], out['zones'])
     out['rest'] = [{'section': section, 'lines': set_lines({section: node})} for section, node in reader.rest().items()]
     return out

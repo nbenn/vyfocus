@@ -3,6 +3,8 @@
 For the tests, and to try the web page: python3 -m test.fake_router examples/home.set
 """
 import json
+import random
+import re
 import sys
 import time
 import zlib
@@ -11,11 +13,62 @@ from vyfocus.config import load_file
 from vyfocus.model import build
 from vyfocus.status import collect
 
+MESSAGES = [  # (hours ago, unit, text), as OpenSSH, FRR, strongSwan, keepalived and others write them
+    (0.4, 'ssh.service', 'Accepted publickey for admin from 192.0.2.11 port 50512 ssh2: ED25519 SHA256:private'),
+    (0.5, 'ssh.service', 'Invalid user hunter2 from 203.0.113.99 port 41022'),
+    (0.5, 'ssh.service', 'Failed password for invalid user hunter2 from 203.0.113.99 port 41022 ssh2'),
+    (0.6, 'ssh.service', 'Failed password for admin from 203.0.113.99 port 41023 ssh2'),
+    (0.5, 'sshguard.service', 'Blocking "203.0.113.99/32" for 120 secs (3 attacks in 2 secs, after 1 abuses over 2 secs.)'),
+    (0.7, 'frr.service', '[M59KS-A3ZXZ] bgp_update_receive: rcvd End-of-RIB for IPv4 Unicast from 198.51.100.11'),
+    (3.1, 'frr.service', '%ADJCHANGE: neighbor 198.51.100.11(lb1) in vrf default Down BGP Notification send'),
+    (3.0, 'frr.service', '%ADJCHANGE: neighbor 198.51.100.11(lb1) in vrf default Up'),
+    (0.8, 'frr.service', 'AdjChg: Nbr 192.0.2.250(default) on eth1:192.0.2.1: Full -> Down (InactivityTimer)'),
+    (0.7, 'strongswan.service', '09[IKE] <warehouse|3> IKE_SA warehouse[3] established between 192.0.2.1[a]...198.51.100.2[b]'),
+    (0.3, 'keepalived.service', '(OFFICE) Entering MASTER STATE'),
+    (20, 'dhclient@eth0.service', 'No DHCPOFFERS received.'),
+    (0.2, 'kernel', 'igc 0000:02:00.0 eth2: NIC Link is Down'),
+    (30, 'kernel', 'Out of memory: Killed process 812 (some-container) total-vm:1kB'),
+    (26, 'systemd', "certbot.service: Failed with result 'exit-code'."),
+    (26, 'systemd', 'Started certbot.service - private.'),
+]
+BLOCKED = [  # (how often in an hour, prefix, in, out, source, target, protocol, port)
+    (3, 'ipv4-NAM-WAN-LOCAL-default-D', 'eth0', '', '203.0.113.99', '203.0.113.2', 'TCP', 22),
+    (9, 'ipv4-NAM-WAN-LOCAL-default-D', 'eth0', '', '203.0.113.{}', '203.0.113.2', 'TCP', 23),
+    (5, 'ipv4-NAM-WAN-LOCAL-default-D', 'eth0', '', '203.0.113.{}', '203.0.113.2', 'UDP', 5060),
+    (4, 'ipv4-NAM-THINGS-WAN-default-R', 'eth1.20', 'eth0', '192.0.2.80', '203.0.113.200', 'TCP', 443),
+    (2, 'ipv4-NAM-THINGS-LAN-default-D', 'eth1.20', 'eth1', '192.0.2.70', '192.0.2.10', 'TCP', 445),
+    (1, 'ipv4-NAM-GUEST-WAN-10-D', 'eth1.30', 'eth0', '192.0.2.160', '203.0.113.25', 'TCP', 25),
+    (1, 'STATE-POLICY-INV-D', 'eth1', 'eth0', '192.0.2.11', '203.0.113.201', 'TCP', 443),
+    (1, 'ipv4-zone_things-default-D', 'eth1.30', 'eth1.20', '192.0.2.160', '192.0.2.70', 'ICMP', None),
+    (6, 'ipv4-NAM-ALL-default-A', 'eth1', 'eth0', '192.0.2.11', '203.0.113.202', 'TCP', 443),
+]
 HOOKS = {'forward': 'FWD', 'input': 'INP', 'output': 'OUT', 'prerouting': 'PRE'}
 
 
-def router(model, now=None):
+def journal(now, hours):
+    """[(time, unit, text)]"""
+    chance = random.Random(1)
+    out = [(now - ago * 3600, unit, text) for ago, unit, text in MESSAGES]
+    for hour in range(hours):
+        for often, prefix, inside, outside, source, target, protocol, port in BLOCKED:
+            for _ in range(chance.randint(0, 2 * often)):
+                ports = f'SPT={chance.randint(30000, 60000)} DPT={port} ' if port else 'TYPE=8 CODE=0 '
+                out.append((now - (hour + chance.random()) * 3600, 'kernel',
+                            f'[{prefix}]IN={inside} OUT={outside} MAC=private SRC={source.format(chance.randint(3, 98))} '
+                            f'DST={target} LEN=60 TTL=57 PROTO={protocol} {ports}WINDOW=64240 SYN URGP=0 '))
+    return sorted(out)
+
+
+def router(model, now=None, hours=1):
     now = int(now or time.time())
+    entries = journal(now, hours)
+
+    def journalctl(asked):
+        kind = 'kernel' if '--dmesg' in asked else 'systemd' if '--identifier systemd' in asked else ''
+        since = 0 if hours > 1 else int(re.search(r'--since=@(\d+)', asked)[1])
+        return ''.join(json.dumps({'MESSAGE': text, '_SYSTEMD_UNIT': unit, '__REALTIME_TIMESTAMP': str(int(t * 1e6))}) + '\n'
+                       for t, unit, text in entries
+                       if t >= since and (unit == kind if kind else unit not in ('kernel', 'systemd')))
 
     def nft(family):
         rules = [{'metainfo': {'json_schema_version': 1}}, {'chain': {'name': 'VYOS_STATE_POLICY'}},
@@ -47,6 +100,8 @@ def router(model, now=None):
     openvpn = [n['interface'] for n in model['networks'] if n['interface'].startswith('vtun')]
     answers = {
         'version.py show': {'version': '2026.02', 'built_by': 'somebody'},
+        'cat /proc/stat': f'cpu 1 2 3\nbtime {now - 1983600}\n',
+        'cat /config/archive/commits': f'|{now - 7000}|admin|cli|let the scanner in|\n|{now - 90000}|admin|cli|commit|\n',
         'cat /proc/uptime': '1983600.12 7000000.00\n',
         'df -Pk': 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda3 30000000 6100000 22300000 22% /x\n',
         'nft -j list table ip vyos_filter': nft('ipv4'), 'nft -j list table ip6 vyos_filter': nft('ipv6'),
@@ -69,10 +124,12 @@ def router(model, now=None):
 
     def run(*command):
         asked = ' '.join(command) + ' '
+        if command[0] == 'journalctl':
+            return journalctl(asked)
         found = next((v for k, v in answers.items() if k in asked), None)
         return found if found is None or isinstance(found, str) else json.dumps(found)
     return run
 
 
 if __name__ == '__main__':
-    print(json.dumps(collect(router(build(load_file(sys.argv[1]))))))
+    print(json.dumps(collect(router(build(load_file(sys.argv[1])), hours=72))))

@@ -136,5 +136,43 @@ class NoZones(unittest.TestCase):
         self.assertEqual((found['name'], found['description']), ('INSIDE', 'eth1, eth2'))
 
 
+class CleanUp(unittest.TestCase):
+    def test_unused_groups(self):
+        model = build(config(ZONES, """
+            firewall group address-group USED address 192.0.2.5
+            firewall group address-group NOT address 192.0.2.6
+            firewall group address-group INNER address 192.0.2.7
+            firewall group address-group NESTED include INNER
+            firewall group interface-group IN interface eth1
+            firewall group network-group NAT network 192.0.2.0/24
+            firewall group port-group NOBODY port 80
+            firewall ipv4 name A rule 10 source group address-group !NOT
+            firewall ipv4 name A rule 20 source group address-group USED
+            firewall ipv4 forward filter rule 10 inbound-interface group IN
+            nat source rule 10 source group network-group NAT"""))
+        self.assertEqual(model['unused_groups'], ['NESTED', 'NOBODY'])
+
+    def test_port_forwarding_that_is_blocked(self):
+        nat = """
+            nat source rule 100 outbound-interface name eth0
+            nat source rule 100 translation address masquerade
+            nat destination rule 10 inbound-interface name eth0
+            nat destination rule 10 protocol tcp
+            nat destination rule 10 destination port 8080
+            nat destination rule 10 translation address 198.51.100.10
+            nat destination rule 10 translation port 80"""
+        zone = 'firewall zone dmz from wan firewall name IN'
+        for port, expected in (('80', []), ('8080', [
+                {'number': '10', 'target': '198.51.100.10 port 80', 'decided_by': 'default action of IN'}])):
+            with self.subTest(port):
+                model = build(config(ZONES, nat, zone, rules('IN', 'default-action drop', '10 action accept',
+                                                             '10 protocol tcp', f'10 destination port {port}')))
+                self.assertEqual(model['lost_forwards'], expected)
+        # The sender is limited, or it is off: nothing to say
+        for line in ('source address 203.0.113.9', 'disable'):
+            model = build(config(ZONES, nat, f'nat destination rule 10 {line}'))
+            self.assertEqual(model['lost_forwards'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
