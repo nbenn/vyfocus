@@ -3,6 +3,7 @@ import { ArrowRight, ArrowRightLeft, Boxes, Clock, Globe, KeyRound, ListTree, Ne
 import { RuleSetView } from "./access"
 import { bits, duration, type Family, type Model, type Nat, type Stats, zoned } from "./data"
 import { Address, DataTable, Entries, List, Mono, Nothing, Off, Section } from "./parts"
+import { Tables } from "./tables"
 import { Badge } from "./ui/badge"
 
 type Props = { model: Model; stats: Stats | null }
@@ -42,6 +43,7 @@ export function NatPage({ model }: Props) {
     <div className="space-y-6">
       <Section title="Port forwarding" icon={<ArrowRightLeft />} text="Destination NAT: the firewall sees the translated address, and still has to allow the connection.">{table(of("destination"), "No port forwarding.", "Arrives at")}</Section>
       <Section title="Outgoing" icon={<ArrowRightLeft />} text="Source NAT">{table(of("source"), "No source NAT.", "Leaves through")}</Section>
+      <Tables model={model} page="nat" />
       {of("static").length > 0 && <Section title="One to one" icon={<ArrowRightLeft />}>{table(of("static"), "", "Interface")}</Section>}
     </div>
   )
@@ -100,9 +102,9 @@ export function DnsPage({ model }: Props) {
 }
 
 export function VpnPage({ model }: Props) {
-  if (!model.wireguard.length) return <Section title="WireGuard" icon={<KeyRound />}><Nothing>No WireGuard interfaces.</Nothing></Section>
+  if (!model.wireguard.length && !model.tables.some((t) => t.page === "vpn")) return <Section title="VPN" icon={<KeyRound />}><Nothing>The config has no VPN.</Nothing></Section>
   return <div className="space-y-6">{model.wireguard.map((w) => (
-    <Section key={w.name} title={<Mono className="text-base">{w.name}</Mono>} icon={<KeyRound />} text={[w.description, w.addresses.join(", "), w.port && `port ${w.port}`].filter(Boolean).join(" · ")}>
+    <Section key={w.name} title={<>WireGuard <Mono className="text-base">{w.name}</Mono></>} icon={<KeyRound />} text={[w.description, w.addresses.join(", "), w.port && `port ${w.port}`].filter(Boolean).join(" · ")}>
       <DataTable rows={w.peers} empty="No peers." dim={(p) => p.disabled} search={(p) => `${p.name} ${p.description} ${p.allowed}`}
         columns={[
           { title: "Peer", cell: (p) => <><span className="font-medium">{p.name}</span><Off when={p.disabled} /><div className="text-xs text-muted-foreground">{p.description}</div></> },
@@ -112,7 +114,7 @@ export function VpnPage({ model }: Props) {
           { title: "", cell: (p) => <span className="space-x-1">{p.preshared_key && <Badge variant="outline">preshared key</Badge>}{p.keepalive && <Badge variant="outline">keepalive {p.keepalive} s</Badge>}</span> },
         ]} />
     </Section>
-  ))}</div>
+  ))}<Tables model={model} page="vpn" /></div>
 }
 
 export function RoutingPage({ model, stats }: Props) {
@@ -133,6 +135,7 @@ export function RoutingPage({ model, stats }: Props) {
           { title: "Families", cell: (n) => n.families.join(", ") || "–" },
           ...(stats && Object.keys(stats.bgp_up).length ? [{ title: "Now", cell: (n: { address: string }) => <BgpState address={n.address} stats={stats} /> }] : [])]} />}
       </Section>
+      <Tables model={model} page="routing" />
     </div>
   )
 }
@@ -161,13 +164,23 @@ export function RulesPage({ model }: Props) {
   )
 }
 
+/** By the first two words, which are left out of the lines: "service ssh" -> "port 22" */
+function grouped(lines: string[]) {
+  const out = new Map<string, string[]>()
+  for (const line of lines) {
+    const words = line.split(" "), title = words.slice(0, words.length > 2 ? 2 : 1).join(" ")
+    out.set(title, [...(out.get(title) ?? []), line.slice(title.length + 1) || "set"])
+  }
+  return [...out]
+}
+
 export function RestPage({ model }: Props) {
   return (
     <Section title="Everything else" icon={<ListTree />} text="Settings that have no place on the other pages, as they are in the config. Nothing is left out. Secrets are replaced by (removed).">
       {!model.rest.length ? <Nothing>Nothing: everything in this config is shown on the other pages.</Nothing> :
-        <div className="space-y-5">{model.rest.map((s) => (
-          <div key={s.section}><h3 className="mb-1.5 font-semibold">{s.section}</h3>
-            <pre className="overflow-x-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs leading-relaxed">{s.lines.join("\n")}</pre></div>
+        <div className="space-y-5">{grouped(model.rest.flatMap((s) => s.lines)).map(([title, lines]) => (
+          <div key={title}><h3 className="mb-1.5 font-semibold">{title}</h3>
+            <div className="divide-y rounded-lg border bg-muted/40 font-mono text-xs">{lines.map((l) => <div key={l} className="px-3 py-1.5 break-all">{l}</div>)}</div></div>
         ))}</div>}
     </Section>
   )

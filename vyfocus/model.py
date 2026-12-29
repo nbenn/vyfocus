@@ -6,6 +6,7 @@ from . import packets as p
 from .config import set_lines
 from .firewall import FAMILIES, NO_ZONE, Firewall, _known, interfaces, sorted_rules
 from .rules import PROTOCOL_NAMES, Unclear, group_kind, match, members, negated
+from .tables import tables
 
 
 class Reader:
@@ -448,5 +449,7 @@ def build(tree):
         'ntp': ntp_section(reader, names), 'wireguard': wireguard_section(reader),
         'routing': routing_section(reader, names)}
     firewall_rest(reader, firewall)
+    out['tables'] = tables(reader)
+    out['lines'] = set_lines(tree)
     out['rest'] = [{'section': section, 'lines': set_lines({section: node})} for section, node in reader.rest().items()]
     return out

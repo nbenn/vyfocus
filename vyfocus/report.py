@@ -103,6 +103,12 @@ def markdown(tree):
         out += [f"BGP, AS {m['routing']['bgp']['as']}:", '']
         out += _table(['Neighbour', 'Address', 'AS'], [
             (n['description'], n['address'], n['as']) for n in m['routing']['bgp']['neighbors']])
+    for table in m['tables']:
+        out += [f"## {table['title']}", '']
+        out += _table([*table['keys'], 'Description', *table['columns'], 'More'], [
+            (*r['names'][:-1], (r['names'] or [''])[-1] + (' (disabled)' if r['disabled'] else ''), r['description'],
+             *(', '.join(c) for c in r['cells']), '; '.join(r['more'])) if table['keys'] else
+            (r['description'], *(', '.join(c) for c in r['cells']), '; '.join(r['more'])) for r in table['rows']])
     out += ['## Not interpreted', '', 'Settings without a place above, as they are in the config.', '', '```',
             *(line for s in m['rest'] for line in s['lines']), '```']
     return '\n'.join(out) + '\n'

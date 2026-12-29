@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Focus, GitCompareArrows, Globe, KeyRound, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Moon, MoreHorizontal, Network, Route, Server, ShieldCheck, Sun } from "lucide-react"
+import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, Globe, KeyRound, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
 import { type ReactNode, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { AccessPage } from "./access"
@@ -7,13 +7,16 @@ import { HistoryPage } from "./history"
 import { cn } from "./lib/utils"
 import { OverviewPage } from "./overview"
 import { DhcpPage, DnsPage, NatPage, NetworksPage, RestPage, RoutingPage, RulesPage, VpnPage } from "./pages"
+import { SearchBox } from "./search"
+import { Tables } from "./tables"
 import { RoutersPage, useStats } from "./routers"
 import "./style.css"
 
 const PAGES: [string, string, LucideIcon][] = [
   ["overview", "Overview", LayoutDashboard], ["access", "Who may reach what", ShieldCheck], ["rules", "Rule sets and groups", ListTree],
   ["networks", "Networks", Network], ["nat", "Address translation", ArrowRightLeft], ["dhcp", "DHCP", Server], ["dns", "DNS and time", Globe],
-  ["vpn", "WireGuard", KeyRound], ["routing", "Routing", Route], ["rest", "Everything else", MoreHorizontal], ["history", "Changes", GitCompareArrows],
+  ["vpn", "VPN", KeyRound], ["routing", "Routing", Route], ["policies", "Routing policies", Signpost],
+  ["availability", "Availability and load", Scale], ["system", "System", Settings], ["services", "Other services", Boxes], ["rest", "Everything else", MoreHorizontal], ["history", "Changes", GitCompareArrows],
 ]
 const report = embedded()
 
@@ -84,7 +87,8 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
 
   if (!model) return <Message>{error || "Loading"}</Message>
 
-  const pages = PAGES.filter((p) => p[0] !== "history" || !report)
+  const optional = ["policies", "availability", "system", "services"]
+  const pages = PAGES.filter(([id]) => id === "history" ? !report : !optional.includes(id) || model.tables.some((t) => t.page === id))
   const props = { model, stats }
   return (
     <div className="min-h-screen lg:grid lg:grid-cols-[15.5rem_1fr]">
@@ -99,6 +103,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
             {routers.map((r) => <option key={r.name}>{r.name}</option>)}</select>
           <a href="/" title="All routers" aria-label="All routers" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground"><LayoutGrid className="size-4" /></a>
         </div>}
+        <SearchBox model={model} pages={PAGES.map(([id, title]) => [id, title])} />
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:flex-1 lg:flex-col">
           {pages.map(([id, title, Icon]) => (
             <a key={id} href={`#${id}`} aria-current={page === id ? "page" : undefined}
@@ -123,6 +128,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
         {page === "dns" && <DnsPage {...props} />}
         {page === "vpn" && <VpnPage {...props} />}
         {page === "routing" && <RoutingPage {...props} />}
+        {optional.includes(page) && <Tables model={model} page={page} empty="The config has nothing for this page." />}
         {page === "rest" && <RestPage {...props} />}
         {page === "history" && versions.length > 0 && <HistoryPage key={versions[0].id} router={router!} routers={routers} />}
       </main>

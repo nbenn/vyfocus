@@ -42,6 +42,11 @@ export type Nat = {
   destination: Entry[]; ports: Entry[]; conditions: string[]; address: Item | null; port: string
 }
 export type Hop = Item & { distance: string; disabled: boolean }
+/** A list in the config, see vyfocus/tables.py. Without `keys` it is a single item */
+export type DataSection = {
+  page: string; title: string; path: string; keys: string[]; columns: string[]
+  rows: { names: string[]; description: string; disabled: boolean; cells: string[][]; more: string[] }[]
+}
 export type Model = {
   vyfocus: string; host: string; domain: string; timezone: string; zones: Zone[]
   state_policy: Record<"established" | "related" | "invalid", string>
@@ -74,6 +79,7 @@ export type Model = {
       }[]
     }
   }
+  tables: DataSection[]; lines: string[]
   rest: { section: string; lines: string[] }[]
 }
 export type Change = { from: string[]; to: string; family: Family; text: string }

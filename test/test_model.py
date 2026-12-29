@@ -5,6 +5,7 @@ from test.helpers import ZONES, config, rules
 from vyfocus.config import load_file, set_lines
 from vyfocus.firewall import ROUTER
 from vyfocus.model import build
+from vyfocus.tables import TABLES
 
 HOME = load_file('examples/home.set')
 
@@ -61,20 +62,54 @@ class Rest(unittest.TestCase):
                      'service dhcp-server shared-network-name a subnet 192.0.2.0/24 brand-new x',
                      'service dns forwarding brand-new x', 'protocols bgp neighbor 192.0.2.1 brand-new x',
                      'protocols static route 192.0.2.0/24 brand-new x', 'firewall ipv4 prerouting raw rule 10 action drop',
-                     'firewall bridge forward filter rule 10 action drop', 'firewall flowtable a interface eth0',
+                     'firewall bridge forward filter rule 10 action drop',
                      'firewall global-options all-ping disable', 'firewall zone a brand-new x', 'brand-new'):
             with self.subTest(line):
                 self.assertEqual(self.rest(line), [line])
 
     def test_every_value_of_the_example_is_shown_or_listed(self):
         model = build(HOME)
-        shown = json.dumps({k: v for k, v in model.items() if k != 'rest'})
+        shown = json.dumps({k: v for k, v in model.items() if k not in ('rest', 'lines')})
         listed = {line for s in model['rest'] for line in s['lines']}
         for line in set_lines(HOME):
             value = line.split()[-1].strip("'")
             if line not in listed and not line.startswith('firewall') and 'subnet-id' not in line \
-                    and '(removed)' not in line:
+                    and '(removed)' not in line and value != 'disable-password-authentication':  # shown as yes
                 self.assertTrue(value in shown or value.replace('-', '_') in shown, line)
+
+
+class Tables(unittest.TestCase):
+    def test_nothing_is_lost(self):
+        """For every table: each column gets its value, and what has no column is in `more`"""
+        for page, title, path, keys, columns in TABLES:
+            with self.subTest(title):
+                item = path.replace('*', 'thing')
+                lines = [f'{item} unheard-of 0value']
+                for i, column in enumerate(columns.values(), 1):
+                    end = f' sub {i}value' if column.endswith('*') else f' {i}value'
+                    lines.append(f"{item} {column.replace('...', 'deep').replace('*', f'{i}name')}{end}")
+                model = build(config(*lines))
+                table = next(t for t in model['tables'] if t['title'] == title)
+                self.assertEqual((table['page'], len(table['rows'])), (page, 1))
+                shown = json.dumps({k: v for k, v in model.items() if k != 'lines'})
+                for i in range(1, len(columns) + 1):
+                    self.assertTrue(f'{i}value' in shown or f'{i}name' in shown, lines[i])
+                self.assertIn('unheard-of 0value', json.dumps([table['rows'][0]['more'], model['rest']]))
+                self.assertEqual(table['columns'], list(columns))
+
+    def test_rows(self):
+        model = build(config(
+            'policy route-map OUT rule 10 action permit', 'policy route-map OUT rule 10 match ip address prefix-list MINE',
+            'policy route-map OUT rule 20 action deny', 'high-availability vrrp group LAN disable',
+            'high-availability vrrp group LAN no-preempt', 'service ssh port 22', 'service ssh', 'protocols ospf area 0 network 192.0.2.0/24'))
+        tables = {t['title']: t for t in model['tables']}
+        self.assertEqual([(r['names'], r['cells']) for r in tables['Route maps']['rows']],
+                         [(['OUT', '10'], [['permit'], ['ip address prefix-list MINE']]), (['OUT', '20'], [['deny'], []])])
+        self.assertTrue(tables['VRRP']['rows'][0]['disabled'])
+        self.assertEqual(tables['VRRP']['rows'][0]['cells'], [['yes']])
+        self.assertEqual(tables['SSH']['rows'][0]['cells'], [['22']])
+        self.assertNotIn('OSPF', tables)  # nothing but the areas, which have a table
+        self.assertEqual(model['rest'], [])
 
 
 class NoZones(unittest.TestCase):
