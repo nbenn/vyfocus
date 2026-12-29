@@ -77,4 +77,9 @@ class Upload(unittest.TestCase):
             events = client.get('/api/routers/gateway/events?days=7').json()
             self.assertIn('admin logged in from 192.0.2.11', [e['text'] for e in events['events']])
             self.assertEqual(client.get('/api/routers/gateway/events?days=99').status_code, 400)
+            services = client.get('/api/routers/gateway/services').json()
+            self.assertIn(('BGP', 'problem'), [(s['name'], s['state']) for s in services])
+            self.assertIn('tv', [d['name'] for d in client.get('/api/routers/gateway/devices').json()])
+            self.assertEqual(client.get('/api/routers/gateway/devices/192.0.2.70').json()['groups'], ['CAST'])
+            self.assertEqual(client.get('/api/routers/gateway/devices/x').status_code, 404)
             self.assertEqual(len(Routers(folder).get('gateway').versions()), 1)  # it is not a version of the config

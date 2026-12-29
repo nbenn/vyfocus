@@ -6,7 +6,7 @@ import re
 import tempfile
 import time
 
-from . import events
+from . import device, events, services
 from .config import ConfigError, strip
 from .status import EVENTS
 
@@ -55,8 +55,10 @@ class Store:
     def set_status(self, status):
         """Only the newest one is kept, but events for some days"""
         now = time.time()
-        if any(part in status for part in EVENTS):
-            self._write('events.json', events.merge(self._read('events.json'), status, status.get('leases', []), now))
+        noticed = services.changes(self._newest(), self.status(), status, now)
+        if noticed or any(part in status for part in EVENTS):
+            self._write('events.json',
+                        events.merge(self._read('events.json'), status, status.get('leases', []), now, noticed))
         self._write('status.json', {'time': int(now), **{k: v for k, v in status.items() if k not in EVENTS}})
 
     def status(self):
@@ -65,8 +67,19 @@ class Store:
     def events(self, days=1):
         """See events.summary; None if the router has never sent any"""
         log = self._read('events.json')
-        return log and events.summary(log, self.load(self.versions()[0]['id']), (self.status() or {}).get('leases', []),
-                                      days, time.time())
+        return log and events.summary(log, self._newest(), (self.status() or {}).get('leases', []), days, time.time())
+
+    def services(self):
+        return services.health(self._newest(), self.status())
+
+    def devices(self):
+        return device.devices(self._newest(), self.status())
+
+    def device(self, address):
+        return device.device(self._newest(), address, self.status(), self._read('events.json'))
+
+    def _newest(self):
+        return self.load(self.versions()[0]['id'])
 
     def _read(self, name):
         try:

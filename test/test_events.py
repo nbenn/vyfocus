@@ -65,7 +65,7 @@ class Router(unittest.TestCase):
             'failed login as admin from 203.0.113.99', '203.0.113.99 shut out after attacks on SSH',
             'OSPF neighbour 192.0.2.250 on eth1 down', 'IPsec connection warehouse up', 'VRRP group OFFICE is now master',
             'eth2: cable or link lost', 'admin changed the config (cli): let the scanner in', 'admin changed the config (cli)',
-            'the router started'})
+            'the router started', 'snmpd has logged errors', 'dhclient has logged errors'})
         self.assertEqual(sum(h['count'] for h in found['hours']), sum(b['count'] for b in found['blocked']))
         for secret in ('private', 'hunter2'):
             self.assertNotIn(secret, json.dumps(found))

@@ -10,10 +10,10 @@ import re
 import subprocess
 import time
 
-from . import events
+from . import events, services
 from .config import ConfigError
+from .services import FLAG, NUMBER, TEXT
 
-NUMBER, TEXT, FLAG = 'number', 'text', 'flag'
 TIMES = {'count': NUMBER, 'first': NUMBER, 'last': NUMBER}
 SHAPE = {
     'version': TEXT, 'uptime': NUMBER, 'disk': {'size': NUMBER, 'used': NUMBER},
@@ -26,6 +26,7 @@ SHAPE = {
     'openvpn': [{'interface': TEXT, 'up': FLAG, 'clients': [
         {'name': TEXT, 'address': TEXT, 'tunnel': TEXT, 'since': TEXT, 'received': TEXT, 'sent': TEXT}]}],
     'vrrp': [{'group': TEXT, 'interface': TEXT, 'state': TEXT, 'priority': NUMBER, 'since': NUMBER}],
+    **services.SHAPE,
     # Counted by hour, see events.py
     'hours': [{'hour': NUMBER, 'interface': TEXT, **TIMES}],
     'blocked': [{'hour': NUMBER, 'family': TEXT, 'ruleset': TEXT, 'rule': TEXT, 'in': TEXT, 'out': TEXT, 'source': TEXT,
@@ -70,12 +71,18 @@ def run(*command):
 
 def collect(run=run, now=None):
     out = {}
-    for name, part in (('version', _version), ('uptime', _uptime), ('disk', _disk), ('rules', _rules),
-                       ('leases', _leases), ('wireguard', _wireguard), ('ipsec', _ipsec), ('openvpn', _openvpn),
-                       ('vrrp', _vrrp)):
+
+    def show(script, *args):
+        return _show(run, script, *args)
+
+    def active(unit):
+        return any(u['unit'].startswith(unit) and u['state'] == 'active' for u in out.get('units', []))
+    parts = {'version': _version, 'uptime': _uptime, 'disk': _disk, 'rules': _rules, 'leases': _leases,
+             'wireguard': _wireguard, 'ipsec': _ipsec, 'openvpn': _openvpn, 'vrrp': _vrrp}
+    for name, part in [*parts.items(), *services.PARTS.items()]:
         try:
-            found = part(run)
-            if found is not None:
+            found = part(run) if name in parts else part(run, show, active)
+            if found is not None and found is not False:
                 out |= clean({name: found})
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, ConfigError):
             pass  # another version of VyOS may answer differently; the other parts still count

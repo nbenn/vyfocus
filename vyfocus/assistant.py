@@ -14,7 +14,9 @@ from . import __version__
 from .check import check
 from .compare import as_text, compare
 from .config import ConfigError, set_lines
+from .device import device, devices
 from .model import box_text, build
+from .services import health
 
 MOST = 200
 ABOUT = """Reads configs of VyOS routers. It cannot change anything. Secrets are shown as (removed).
@@ -39,6 +41,15 @@ class Source:
 
     def events(self, router, days):
         return None
+
+    def services(self, router):
+        return health(self.tree(router), None)
+
+    def devices(self, router):
+        return devices(self.tree(router), None)
+
+    def device(self, router, address):
+        return device(self.tree(router), address, None, None)
 
     def tree(self, router, version=None):
         raise NotImplementedError
@@ -70,6 +81,15 @@ class Stored(Source):
 
     def events(self, router, days):
         return self.routers.get(router).events(days)
+
+    def services(self, router):
+        return self.routers.get(router).services()
+
+    def devices(self, router):
+        return self.routers.get(router).devices()
+
+    def device(self, router, address):
+        return self.routers.get(router).device(address)
 
     def tree(self, router, version=None):
         store = self.routers.get(router)
@@ -179,6 +199,28 @@ def server(source):
             raise ConfigError('this router has not sent any events')
         events = [e for e in found['events'] if e['bad'] or not only_problems]
         return found | {'events': events[:MOST], 'more_events': max(0, len(events) - MOST)}
+
+    @tool
+    def service_health(router: str = '') -> list[dict]:
+        """Every service in the config, and whether it works: state is ok, problem or unknown (the router does not
+        report it). `facts` are numbers, `problems` say what is wrong"""
+        return source.services(pick(router))
+
+    @tool
+    def list_devices(router: str = '') -> list[dict]:
+        """Devices with a name in the config or a DHCP lease"""
+        return source.devices(pick(router))
+
+    @tool
+    def about_device(address: str, router: str = '') -> dict[str, Any]:
+        """Everything about the device with this address: zone, what it may reach (`reaches`, by zone), what may reach it
+        (`reached_by`), port forwarding to it, groups it is in, and packets from or to it that were blocked"""
+        found = source.device(pick(router), address)
+
+        def short(side):
+            return {k: side[k] for k in ('zone', 'kind', 'reason')} | {
+                k: [box_text(b) for b in side[k]] for k in ('allowed', 'blocked')}
+        return found | {k: [short(s) for s in found[k]] for k in ('reaches', 'reached_by')}
 
     @tool
     def compare_configs(old_router: str = '', old_version: str = '', new_router: str = '', new_version: str = '') -> str:

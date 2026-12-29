@@ -123,6 +123,22 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
             raise HTTPException(400, 'days is 1 or 7')
         return store(router).events(days)
 
+    @app.get('/api/routers/{router}/services')
+    def show_services(router: str):
+        """Every service in the config, and whether it works"""
+        return store(router).services()
+
+    @app.get('/api/routers/{router}/devices')
+    def show_devices(router: str):
+        return store(router).devices()
+
+    @app.get('/api/routers/{router}/devices/{address}')
+    def show_device(router: str, address: str):
+        try:
+            return store(router).device(address)
+        except ConfigError as e:
+            raise HTTPException(404, str(e)) from None
+
     async def upload(request):
         if not token:
             raise HTTPException(403, 'uploads are off: VYFOCUS_TOKEN is not set')

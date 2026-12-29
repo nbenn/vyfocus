@@ -86,6 +86,8 @@ def collect(run, now):
             found = message(unit, text)
             if found:
                 _count(events, found, time, int(time) // HOUR)
+    for time, program in _errors(run, since):
+        _count(events, {'kind': 'error', 'bad': False, 'text': f'{program[:60]} has logged errors'}, time, int(time) // HOUR)
     for time, text in _commits(run):
         _count(events, {'kind': 'config', 'bad': False, 'text': text}, time, time)
     boot = re.search(r'^btime (\d+)', run('cat', '/proc/stat') or '', re.M)
@@ -93,6 +95,20 @@ def collect(run, now):
         _count(events, {'kind': 'health', 'bad': False, 'text': 'the router started'}, int(boot[1]))
     return {**({} if kernel is None else {'hours': list(hours.values()), 'blocked': _top(blocked.values())}),
             **({} if kernel is None and others == [None, None] else {'events': list(events.values())})}
+
+
+def _errors(run, since):
+    """[(time, program)] of what programs themselves call an error. Without the text: it could be anything"""
+    answer = run('journalctl', '--quiet', '--output=json', '--output-fields=SYSLOG_IDENTIFIER', '--priority=err',
+                 f'--since=@{since}', f'--lines={LINES}')
+    out = []
+    for line in (answer or '').splitlines():
+        try:
+            entry = json.loads(line)
+            out.append((int(entry['__REALTIME_TIMESTAMP']) / 1e6, str(entry['SYSLOG_IDENTIFIER'])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return [(time, program) for time, program in out if not program.startswith('sshd')]  # see the logins
 
 
 def _journal(run, since, *what):
@@ -178,8 +194,9 @@ def _top(blocked):
 
 # --- on the server ---------------------------------------------------------
 
-def merge(log, report, leases, now):
-    """The same hours are reported again and again: the higher count is the newer one"""
+def merge(log, report, leases, now, noticed=()):
+    """The same hours are reported again and again: the higher count is the newer one.
+    noticed: [(kind, bad, text)] that the server found by itself"""
     log = log or {}
     out = {'time': int(now)}
     for part in ('hours', 'blocked', 'events'):
@@ -196,65 +213,93 @@ def merge(log, report, leases, now):
     known = log.get('devices')
     seen = {x['mac']: x for x in leases if x.get('mac')}
     if known is not None:  # the first report only learns which devices there are
-        out['events'] += [{'kind': 'device', 'bad': False, 'count': 1, 'first': int(now), 'last': int(now), 'text':
-                           f"new device {x.get('name') or 'without a name'} ({mac}) got {x['address']}"[:200]}
-                          for mac, x in seen.items() if mac not in known]
+        noticed = [*noticed, *(('device', False, f"new device {x.get('name') or 'without a name'} ({mac}) got {x['address']}")
+                               for mac, x in seen.items() if mac not in known)]
+    for kind, bad, text in noticed:
+        entry = {'kind': kind, 'bad': bad, 'text': text[:200], 'count': 1, 'first': int(now), 'last': int(now)}
+        old = next((e for e in out['events'] if (e['kind'], e['text']) == (kind, entry['text'])
+                    and e['first'] // HOUR == now // HOUR), None)
+        if old:
+            old.update(count=old['count'] + 1, last=int(now))
+        else:
+            out['events'].append(entry)
     out['devices'] = known if known is None and not seen else [*dict.fromkeys([*(known or []), *seen])][-MOST_DEVICES:]
     out['blocked'] = _top(out['blocked'])
     out['events'] = sorted(out['events'], key=lambda e: e['last'])[-MOST_EVENTS:]
     return out
 
 
-def summary(log, tree, leases, days, now):
-    """The last days: `hours`, `events`, and `blocked` from the internet and from inside"""
-    firewall, names = Firewall(tree), Names(tree)
-    zones = zones_section(firewall, tree)
-    internet = [i for z in zones if z['internet'] for i in z['interfaces']]
-    leased = {x['address']: x['name'] for x in leases if x.get('name')}
-    since = int(now) // HOUR * HOUR - days * 86400 + HOUR
+class _Words:
+    """Names and zones for blocked packets"""
 
-    def outside(interface):
-        return any(interface_in(i, interface) for i in internet)
+    def __init__(self, tree, leases):
+        self.tree, self.firewall, self.names = tree, Firewall(tree), Names(tree)
+        self.internet = [i for z in zones_section(self.firewall, tree) if z['internet'] for i in z['interfaces']]
+        self.leased = {x['address']: x['name'] for x in leases if x.get('name')}
 
-    def place(interface):
-        zone = next((z.name for z in firewall.zones if z.real and any(
+    def outside(self, interface):
+        return any(interface_in(i, interface) for i in self.internet)
+
+    def place(self, interface):
+        zone = next((z.name for z in self.firewall.zones if z.real and any(
             interface_in(i, interface) for i in z.interfaces)), '')
         return zone or interface or 'router'
 
-    def full(entry):
+    def ruleset(self, entry):
         """VyOS cuts the name of a rule set in the log if the default action decides"""
         kind, _, cut = entry['ruleset'].rpartition(' ')
-        known = tree.get('firewall', {})
+        known = self.tree.get('firewall', {})
         known = known.get('zone', {}) if kind == 'zone' else known.get(entry['family'], {}).get('name', {})
         if entry['rule'] != 'default' or cut in known or kind not in ('', 'zone'):
             return entry['ruleset']
         found = [n for n in known if n.startswith(cut)]
         return f'{kind} {found[0]}'.strip() if len(found) == 1 else entry['ruleset']
 
-    def named(address):
-        return {'text': address, 'name': names.item(address)['name'] or leased.get(address, '')}
+    def address(self, address):
+        return {'text': address, 'name': self.names.item(address)['name'] or self.leased.get(address, '')}
 
+    def rule(self, b):
+        return {'family': b['family'], 'ruleset': self.ruleset(b), 'rule': b['rule']}
+
+    def packet(self, b):
+        return {'source': self.address(b['source']), 'target': self.address(b['target']), 'service': _service(b),
+                'from': self.place(b['in']), 'to': self.place(b['out']), **self.rule(b)}
+
+
+def _service(b):
+    return f"{b['protocol']} {b['port']}".strip()
+
+
+def packets_of(blocked, tree, leases):
+    """Blocked packets one by one instead of in groups, for a single device"""
+    words, table = _Words(tree, leases), {}
+    for b in blocked:
+        _add(table, words.packet(b), b)
+    return _most(table, 100)
+
+
+def summary(log, tree, leases, days, now):
+    """The last days: `hours`, `events`, and `blocked` from the internet and from inside"""
+    words = _Words(tree, leases)
+    since = int(now) // HOUR * HOUR - days * 86400 + HOUR
     hours = {}
     for h in log['hours']:
         if h['hour'] >= since:
             total = hours.setdefault(h['hour'], {'hour': h['hour'], 'internet': 0, 'inside': 0})
-            total['internet' if outside(h['interface']) else 'inside'] += h['count']
+            total['internet' if words.outside(h['interface']) else 'inside'] += h['count']
     sources, ports, inside, rules = {}, {}, {}, {}
     for b in log['blocked']:
         if b['hour'] < since:
             continue
-        rule = {'family': b['family'], 'ruleset': full(b), 'rule': b['rule']}
-        service = f"{b['protocol']} {b['port']}".strip()
-        _add(rules, rule, b)
-        if outside(b['in']):
-            _add(sources, {'source': named(b['source'])}, b, service)
-            _add(ports, {'service': service}, b, b['source'])
+        _add(rules, words.rule(b), b)
+        if words.outside(b['in']):
+            _add(sources, {'source': words.address(b['source'])}, b, _service(b))
+            _add(ports, {'service': _service(b)}, b, b['source'])
         else:
-            _add(inside, {'source': named(b['source']), 'target': named(b['target']), 'service': service,
-                          'from': place(b['in']), 'to': place(b['out']), **rule}, b)
+            _add(inside, words.packet(b), b)
     return {'time': log['time'], 'since': since, 'hours': sorted(hours.values(), key=lambda h: h['hour']),
             'blocked': {'sources': _most(sources), 'ports': _most(ports), 'inside': _most(inside, 200), 'rules': _most(rules)},
-            'internet': bool(internet), 'events': _together(e for e in log['events'] if e['last'] >= since)}
+            'internet': bool(words.internet), 'events': _together(e for e in log['events'] if e['last'] >= since)}
 
 
 def _together(events):

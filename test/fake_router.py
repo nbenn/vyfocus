@@ -59,6 +59,16 @@ def journal(now, hours):
     return sorted(out)
 
 
+def unit(name, state='active', since=0, load='loaded'):
+    return f'Id={name}\nLoadState={load}\nActiveState={state}\nActiveEnterTimestamp={f"@{since}" if since else ""}\n'
+
+
+def haproxy(backend, server, state):
+    """VyOS turns the answer of HAProxy into this"""
+    return [{'pos': i, 'name': {k: v}} for i, (k, v) in enumerate(
+        {'pxname': backend, 'svname': server, 'status': state}.items())]
+
+
 def router(model, now=None, hours=1):
     now = int(now or time.time())
     entries = journal(now, hours)
@@ -98,7 +108,35 @@ def router(model, now=None, hours=1):
     peers = next((t['rows'] for t in model['tables'] if t['title'] == 'IPsec connections'), [])
     groups = next((t['rows'] for t in model['tables'] if t['title'] == 'VRRP'), [])
     openvpn = [n['interface'] for n in model['networks'] if n['interface'].startswith('vtun')]
+    bgp = [n['address'] for n in (model['routing']['bgp'] or {'neighbors': []})['neighbors']]
     answers = {
+        'systemctl show': '\n'.join([
+            *(unit(f'{u}.service', since=now - 1983500) for u in (
+                'pdns-recursor', 'chrony', 'isc-kea-dhcp4-server', 'ssh', 'strongswan', 'frr', 'keepalived', 'node_exporter',
+                'haproxy', 'vyos-wan-load-balance', 'accel-ppp@l2tp')),
+            unit('ddclient.service', 'active', now - 90000), unit('squid.service', 'failed'),
+            unit('nginx.service', 'inactive', load='not-found')]),
+        'rec_control get-all': 'all-outqueries\t5210\ncache-hits\t61044\ncache-misses\t4980\nquestions\t81234\n'
+                               'servfail-answers\t112\noutgoing-timeouts\t61\n',
+        'dns.py show_dynamic_status': [{'host': h, 'ipv4': '203.0.113.2', 'status-ipv4': 'good', 'mtime': '2026-02-03 04:05:06'}
+                                       for d in model['dns']['dynamic'] for h in d['hosts']],
+        'dhcp.py show_server_pool_statistics': [
+            {'pool': d['name'], 'size': 33, 'leases': 31 if d['name'] == 'guest' else 12, 'available': 2, 'use_percentage': 94}
+            for d in model['dhcp']],
+        'chronyc -c tracking': 'CB007135,203.0.113.53,3,1800000000.1,-0.000213,0.0001,0.0002,-7.1,0.0,0.1,0.01,0.001,1030.0,Normal\n',
+        'pki.py show_certificate': 'Certificates:\nName    Type    Subject CN    Issuer CN    Issued    Expiry    Revoked\n'
+                                   '------  ------  ----------  -------  ------  ------  ------\n'
+                                   'web     Server  CN=web.example  CN=Some CA  2026-11-01 10:00:00  2027-01-20 10:00:00  No  Yes  No\n',
+        'haproxy.py show': {'frontend': [], 'backend': [], 'server': [haproxy('web', 'one', 'UP'), haproxy('web', 'two', 'DOWN')]},
+        'load-balancing_wan.py show_summary': {'eth0': {'state': True}, 'eth4': {'state': False}},
+        'container.py show_container': [{'Names': ['proxy'], 'State': 'exited', 'Image': 'private'}],
+        'accelppp.py show_sessions': [{'username': 'private'}, {'username': 'private'}],
+        'show bgp summary json': {'ipv4Unicast': {'as': 1, 'peers': {
+            a: {'state': 'Established' if i == 0 else 'Active'} for i, a in enumerate(bgp)}}},
+        'show ip ospf neighbor json': {'neighbors': {'192.0.2.250': [{'nbrState': 'Full/DR'}]}},
+        'show bfd peers json': '% BFD is not running',
+        'stat -c %Y': str(now - 7100),
+        'motd.d/10-vyos-update': '---\nCurrent version: 2026.02\nUpdate available: \x1b[1;34m2026.03\x1b[0m\n---\n',
         'version.py show': {'version': '2026.02', 'built_by': 'somebody'},
         'cat /proc/stat': f'cpu 1 2 3\nbtime {now - 1983600}\n',
         'cat /config/archive/commits': f'|{now - 7000}|admin|cli|let the scanner in|\n|{now - 90000}|admin|cli|commit|\n',
@@ -124,6 +162,9 @@ def router(model, now=None, hours=1):
 
     def run(*command):
         asked = ' '.join(command) + ' '
+        if '--priority=err' in asked:
+            return ''.join(json.dumps({'SYSLOG_IDENTIFIER': p, '__REALTIME_TIMESTAMP': str(int((now - 60 * i) * 1e6))}) + '\n'
+                           for i, p in enumerate(('snmpd', 'snmpd', 'sshd', 'dhclient')))
         if command[0] == 'journalctl':
             return journalctl(asked)
         found = next((v for k, v in answers.items() if k in asked), None)

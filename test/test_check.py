@@ -133,6 +133,16 @@ class Assistant(unittest.TestCase):
                                        ('recent_events', {'only_problems': True}))
             self.assertIn('admin logged in from 192.0.2.11', everything.content[0].text)
             self.assertEqual({e['bad'] for e in bad.structured_content['events']}, {True})
+            health, one, wrong = self.ask(assistant.Stored(routers), ('service_health', {}),
+                                          ('about_device', {'address': '192.0.2.80'}), ('about_device', {'address': 'x'}))
+            self.assertIn('the range of guest is nearly full', health.content[0].text)
+            self.assertIn('tcp 445, from any, to 192.0.2.10 (nas)', one.content[0].text)
+            self.assertTrue(wrong.is_error)
+
+    def test_devices_of_a_file(self):
+        health, all_of_them = self.ask(assistant.Files({'old': OLD}), ('service_health', {}), ('list_devices', {}))
+        self.assertIn('unknown', health.content[0].text)
+        self.assertIn('scanner', str(all_of_them.structured_content))
 
     def test_web(self):
         question = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
