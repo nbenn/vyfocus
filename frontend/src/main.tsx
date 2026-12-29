@@ -1,12 +1,13 @@
-import { ArrowRightLeft, Focus, GitCompareArrows, Globe, KeyRound, LayoutDashboard, ListTree, type LucideIcon, Moon, MoreHorizontal, Network, Route, Server, ShieldCheck, Sun } from "lucide-react"
-import { StrictMode, useEffect, useState } from "react"
+import { ArrowRightLeft, Focus, GitCompareArrows, Globe, KeyRound, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Moon, MoreHorizontal, Network, Route, Server, ShieldCheck, Sun } from "lucide-react"
+import { type ReactNode, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { AccessPage } from "./access"
-import { embedded, get, type Model, type Stats, type Version, when } from "./data"
+import { embedded, get, type Model, type Router, when } from "./data"
 import { HistoryPage } from "./history"
 import { cn } from "./lib/utils"
 import { OverviewPage } from "./overview"
 import { DhcpPage, DnsPage, NatPage, NetworksPage, RestPage, RoutingPage, RulesPage, VpnPage } from "./pages"
+import { RoutersPage, useStats } from "./routers"
 import "./style.css"
 
 const PAGES: [string, string, LucideIcon][] = [
@@ -34,46 +35,54 @@ function useTheme() {
   return [dark, () => { setDark(!dark); try { localStorage.setItem("theme", dark ? "light" : "dark") } catch { /* a file opened from disk may have no storage */ } }] as const
 }
 
-function App() {
-  const page = usePage()
-  const [dark, toggle] = useTheme()
-  const [model, setModel] = useState<Model | null>(report)
-  const [versions, setVersions] = useState<Version[]>([])
-  const [version, setVersion] = useState("")
-  const [live, setLive] = useState(false)
-  const [stats, setStats] = useState<Stats | null>(null)
-  const [statsError, setStatsError] = useState("")
-  const [error, setError] = useState("")
+/** The router is in the address, so that a page of a router can be bookmarked */
+const chosen = () => new URLSearchParams(location.search).get("router") ?? ""
 
+function App() {
+  const [dark, toggle] = useTheme()
+  const theme = <button onClick={toggle} aria-label="Switch between light and dark" className="ml-auto rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">{dark ? <Sun className="size-4" /> : <Moon className="size-4" />}</button>
+  const [routers, setRouters] = useState<Router[] | null>(null)
+  const [live, setLive] = useState(false)
+  const [error, setError] = useState("")
   useEffect(() => {
     if (report) return
-    const load = () => get<{ versions: Version[]; stats: boolean }>("/api/versions").then((x) => {
+    const load = () => get<{ routers: Router[]; stats: boolean }>("/api/routers").then((x) => {
       setLive(x.stats)
-      setVersions((old) => (old[0]?.id === x.versions[0]?.id ? old : x.versions))
-      setError(x.versions.length ? "" : "empty")
+      setRouters(x.routers)
     }, (e) => setError(e.message))
     load()
     const timer = setInterval(load, 30_000)
     return () => clearInterval(timer)
   }, [])
+  if (report) return <RouterView routers={[]} live={false} theme={theme} />
+  if (!routers) return <Message>{error || "Loading"}</Message>
+  if (!routers.length) return <Message><h1 className="mb-2 text-lg font-semibold">No config yet</h1>Send one with <code className="font-mono">POST /api/config/&lt;router&gt;</code>; the README shows how.</Message>
+  const router = routers.find((r) => r.name === chosen()) ?? (routers.length === 1 ? routers[0] : null)
+  return router ? <RouterView router={router} routers={routers} live={live} theme={theme} /> : <RoutersPage routers={routers} live={live} unknown={chosen()} theme={theme} />
+}
+
+const Message = ({ children }: { children: ReactNode }) => <main className="mx-auto max-w-lg p-10 text-sm">{children}</main>
+
+/** All pages of one router; a report file has no router, only a model */
+function RouterView({ router, routers, live, theme }: { router?: Router; routers: Router[]; live: boolean; theme: ReactNode }) {
+  const page = usePage()
+  const [model, setModel] = useState<Model | null>(report)
+  const [version, setVersion] = useState("")
+  const [error, setError] = useState("")
+  const name = router?.name ?? "", versions = router?.versions ?? []
+  const { stats, error: statsError } = useStats(name, live)
   const shown = version || versions[0]?.id
   useEffect(() => {
     if (!shown) return
     let current = true
-    get<Model>(`/api/versions/${shown}`).then((m) => current && setModel(m), (e) => current && setError(e.message))
+    get<Model>(`/api/routers/${name}/versions/${shown}`).then((m) => current && setModel(m), (e) => current && setError(e.message))
     return () => { current = false }
-  }, [shown])
-  useEffect(() => {
-    if (!live) return
-    const load = () => get<Stats>("/api/stats").then((s) => { setStats(s); setStatsError("") }, (e) => { setStats(null); setStatsError(e.message) })
-    load()
-    const timer = setInterval(load, 15_000)
-    return () => clearInterval(timer)
-  }, [live])
-  useEffect(() => { if (model) document.title = `${model.host} · vyfocus` }, [model])
+  }, [name, shown])
+  const several = routers.length > 1
+  const title = several ? name : model?.host
+  useEffect(() => { if (model) document.title = `${title} · vyfocus` }, [model, title])
 
-  if (!model) return <main className="mx-auto max-w-lg p-10 text-sm">{error === "empty" ? <>
-    <h1 className="mb-2 text-lg font-semibold">No config yet</h1>Send one with <code className="font-mono">POST /api/config</code>; the README shows how.</> : error || "Loading"}</main>
+  if (!model) return <Message>{error || "Loading"}</Message>
 
   const pages = PAGES.filter((p) => p[0] !== "history" || !report)
   const props = { model, stats }
@@ -82,9 +91,14 @@ function App() {
       <aside className="flex flex-col border-b bg-sidebar lg:sticky lg:top-0 lg:h-screen lg:border-r lg:border-b-0">
         <div className="flex items-center gap-3 px-5 pt-5 pb-4">
           <span className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground"><Focus className="size-5" /></span>
-          <div className="min-w-0"><div className="truncate font-semibold">{model.host}</div><div className="truncate text-xs text-muted-foreground">{model.domain || "VyOS"}</div></div>
-          <button onClick={toggle} aria-label="Switch between light and dark" className="ml-auto rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">{dark ? <Sun className="size-4" /> : <Moon className="size-4" />}</button>
+          <div className="min-w-0"><div className="truncate font-semibold">{title}</div><div className="truncate text-xs text-muted-foreground">{model.domain || "VyOS"}</div></div>
+          {theme}
         </div>
+        {several && <div className="flex items-center gap-2 px-5 pb-4">
+          <select aria-label="Router" value={name} onChange={(e) => location.assign(`?router=${e.target.value}${location.hash}`)} className="h-9 min-w-0 flex-1 rounded-md border bg-card px-2 text-sm">
+            {routers.map((r) => <option key={r.name}>{r.name}</option>)}</select>
+          <a href="/" title="All routers" aria-label="All routers" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground"><LayoutGrid className="size-4" /></a>
+        </div>}
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:flex-1 lg:flex-col">
           {pages.map(([id, title, Icon]) => (
             <a key={id} href={`#${id}`} aria-current={page === id ? "page" : undefined}
@@ -100,7 +114,7 @@ function App() {
       </aside>
       <main className="mx-auto w-full max-w-7xl min-w-0 space-y-6 p-4 sm:p-6 lg:p-8">
         {version && <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">This is an older config. <button className="font-medium underline" onClick={() => setVersion("")}>Show the current one</button></p>}
-        {page === "overview" && <OverviewPage model={model} stats={stats} live={live} error={statsError} />}
+        {page === "overview" && <OverviewPage model={model} stats={stats} router={name} error={statsError} />}
         {page === "access" && <AccessPage key={shown} model={model} />}
         {page === "rules" && <RulesPage {...props} />}
         {page === "networks" && <NetworksPage {...props} />}
@@ -110,7 +124,7 @@ function App() {
         {page === "vpn" && <VpnPage {...props} />}
         {page === "routing" && <RoutingPage {...props} />}
         {page === "rest" && <RestPage {...props} />}
-        {page === "history" && versions.length > 0 && <HistoryPage key={versions[0].id} versions={versions} />}
+        {page === "history" && versions.length > 0 && <HistoryPage key={versions[0].id} router={router!} routers={routers} />}
       </main>
     </div>
   )

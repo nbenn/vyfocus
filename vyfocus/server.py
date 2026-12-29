@@ -1,7 +1,7 @@
-"""The web page: shows the newest config, its history and live numbers from Prometheus.
+"""The web page: for each router the newest config, its history and live numbers from Prometheus.
 
-It never contacts the router. Configs come in by `POST /api/config`, which needs
-the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
+It never contacts a router. Configs come in by `POST /api/config/<router>`, which
+needs the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
 protects your other internal pages.
 
 Settings (environment): VYFOCUS_DATA, VYFOCUS_TOKEN, VYFOCUS_PROMETHEUS,
@@ -22,7 +22,7 @@ from .config import ConfigError, load
 from .model import build
 from .report import page
 from .stats import RANGES, Prometheus, StatsError
-from .store import Store
+from .store import Routers
 
 MAX_SIZE = 5_000_000
 CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " \
@@ -31,15 +31,20 @@ CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'
 
 def create_app(data, token='', prometheus=None):
     app = FastAPI(title='vyfocus', docs_url=None, redoc_url=None, openapi_url=None)
-    store = Store(data)
+    routers = Routers(data)
 
-    @functools.lru_cache(maxsize=8)
-    def model(version):
-        tree = store.load(version)
-        return tree and build(tree)
+    @functools.lru_cache(maxsize=32)
+    def model(router, version):
+        return build(tree(router, version))
 
-    def tree(version):
-        found = store.load(version)
+    def store(router):
+        found = routers.get(router)
+        if found is None:
+            raise HTTPException(404, 'no such router')
+        return found
+
+    def tree(router, version):
+        found = store(router).load(version)
         if found is None:
             raise HTTPException(404, 'no such version')
         return found
@@ -59,41 +64,41 @@ def create_app(data, token='', prometheus=None):
     def healthz():
         return {'ok': True}
 
-    @app.get('/api/versions')
-    def versions():
-        return {'versions': store.versions(), 'stats': prometheus is not None}
+    @app.get('/api/routers')
+    def show_routers():
+        return {'routers': [{'name': n, 'versions': routers.get(n).versions()} for n in routers.names()],
+                'stats': prometheus is not None}
 
-    @app.get('/api/versions/{version}')
-    def show(version: str):
-        found = model(version)
-        if found is None:
-            raise HTTPException(404, 'no such version')
-        return found
+    @app.get('/api/routers/{router}/versions/{version}')
+    def show(router: str, version: str):
+        return model(router, version)
 
     @app.get('/api/compare')
     def compare_versions(old: str, new: str):
-        return compare(tree(old), tree(new))
+        """old, new: <router>/<version>, the routers may differ"""
+        return compare(*(tree(*x.partition('/')[::2]) for x in (old, new)))
 
-    @app.get('/api/stats')
-    def stats():
-        return ask(lambda: prometheus.now())
+    @app.get('/api/routers/{router}/stats')
+    def stats(router: str):
+        return ask(router, lambda p: p.now())
 
-    @app.get('/api/traffic')
-    def traffic(span: str = '1h'):
+    @app.get('/api/routers/{router}/traffic')
+    def traffic(router: str, span: str = '1h'):
         if span not in RANGES:
             raise HTTPException(400, 'span is one of ' + ', '.join(RANGES))
-        return ask(lambda: prometheus.traffic(span, time.time()))
+        return ask(router, lambda p: p.traffic(span, time.time()))
 
-    def ask(question):
+    def ask(router, question):
         if prometheus is None:
             raise HTTPException(404, 'no Prometheus configured')
+        store(router)
         try:
-            return question()
+            return question(prometheus.router(router, only=len(routers.names()) == 1))
         except StatsError as e:
             raise HTTPException(502, str(e)) from None
 
-    @app.post('/api/config')
-    async def add(request: Request):
+    @app.post('/api/config/{router}')
+    async def add(router: str, request: Request):
         given = request.headers.get('authorization', '').removeprefix('Bearer ').encode()
         if not token:
             raise HTTPException(403, 'uploads are off: VYFOCUS_TOKEN is not set')
@@ -108,7 +113,7 @@ def create_app(data, token='', prometheus=None):
         def store_it():
             new = load(body.decode('utf-8'))
             build(new)  # refuse what can't be shown
-            return store.add(new)
+            return routers.add(router, new)
         try:
             version, is_new = await run_in_threadpool(store_it)
         except UnicodeDecodeError:

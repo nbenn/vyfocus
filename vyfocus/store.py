@@ -1,20 +1,50 @@
-"""History of configs: one JSON file each, without secrets"""
+"""History of configs: a folder per router, one JSON file per config, without secrets"""
 import hashlib
 import json
 import os
 import re
 import time
 
-from .config import strip
+from .config import ConfigError, strip
+
+
+class Routers:
+    """A router exists once it has sent a config"""
+
+    def __init__(self, folder):
+        self.folder = folder
+        os.makedirs(folder, exist_ok=True)
+
+    def names(self):
+        return sorted(n for n in os.listdir(self.folder) if valid(n) and self._store(n).versions())
+
+    def get(self, name):
+        """Store of a router, None if there is no such router"""
+        return self._store(name) if name in self.names() else None
+
+    def add(self, name, tree):
+        if not valid(name):
+            raise ConfigError('the name of a router has letters, digits, dots, - and _, at most 63')
+        os.makedirs(os.path.join(self.folder, name), exist_ok=True)
+        return self._store(name).add(tree)
+
+    def _store(self, name):
+        return Store(os.path.join(self.folder, name))
+
+
+def valid(name):
+    # The name becomes a folder and part of a Prometheus query
+    return re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,62}', name) is not None
 
 
 class Store:
     def __init__(self, folder):
         self.folder = folder
-        os.makedirs(folder, exist_ok=True)
 
     def versions(self):
         """Newest first: [{id, time}]"""
+        if not os.path.isdir(self.folder):
+            return []
         names = sorted((n[:-5] for n in os.listdir(self.folder) if re.fullmatch(r'\d{10}-[0-9a-f]{12}\.json', n)),
                        reverse=True)
         return [{'id': n, 'time': int(n[:10])} for n in names]

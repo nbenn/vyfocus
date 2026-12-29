@@ -8,7 +8,7 @@ import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
 import { Choice, Mono, Nothing, Section } from "./parts"
 
-export function OverviewPage({ model, stats, live, error }: { model: Model; stats: Stats | null; live: boolean; error: string }) {
+export function OverviewPage({ model, stats, router, error }: { model: Model; stats: Stats | null; router: string; error: string }) {
   const rules = model.access ? Object.values(model.access).flatMap((a) => Object.values(a.rulesets)).reduce((n, s) => n + s.rules.length, 0) : 0
   const share = (a: number | null, b: number | null) => (a != null && b ? (100 * a) / b : null)
   const memory = stats && share(stats.memory_used, stats.memory_total)
@@ -29,7 +29,7 @@ export function OverviewPage({ model, stats, live, error }: { model: Model; stat
           <Tile icon={<KeyRound />} label="WireGuard peers" value={model.wireguard.reduce((n, w) => n + w.peers.length, 0)} href="#vpn" />
         </>}
       </div>
-      {live && stats && <TrafficCard model={model} stats={stats} />}
+      {stats && <TrafficCard model={model} stats={stats} router={router} />}
       <div className="grid gap-6 xl:grid-cols-2">
         <Attention model={model} />
         {bgp.length > 0 && stats && Object.keys(stats.bgp_up).length > 0 ? (
@@ -57,7 +57,7 @@ function Tile(props: { icon: ReactNode; label: string; value: ReactNode; text?: 
 
 const SPANS: [string, string][] = [["1h", "1 h"], ["6h", "6 h"], ["24h", "24 h"], ["7d", "7 d"]]
 
-function TrafficCard({ model, stats }: { model: Model; stats: Stats }) {
+function TrafficCard({ model, stats, router }: { model: Model; stats: Stats; router: string }) {
   const known = model.networks.filter((n) => n.interface in stats.rx && !n.disabled && n.type !== "loopback")
   const outside = model.zones.find((z) => z.internet)?.interfaces[0]
   const [name, setName] = useState(known.find((n) => n.interface === outside)?.interface ?? known[0]?.interface ?? "")
@@ -69,12 +69,12 @@ function TrafficCard({ model, stats }: { model: Model; stats: Stats }) {
     let current = true
     const load = () => {
       setLoading(true)
-      get<Traffic>(`/api/traffic?span=${span}`).then((x) => current && (setData(x), setError("")), (e) => current && setError(e.message)).finally(() => current && setLoading(false))
+      get<Traffic>(`/api/routers/${router}/traffic?span=${span}`).then((x) => current && (setData(x), setError("")), (e) => current && setError(e.message)).finally(() => current && setLoading(false))
     }
     load()
     const timer = setInterval(load, 60_000)
     return () => { current = false; clearInterval(timer) }
-  }, [span])
+  }, [router, span])
   const series = data?.interfaces[name]
   const points = data?.times.map((t, i) => ({ t, rx: series?.rx?.[i] ?? null, tx: series?.tx?.[i] ?? null })) ?? []
   const long = span === "7d"

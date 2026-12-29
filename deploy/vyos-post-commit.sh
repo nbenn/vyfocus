@@ -6,8 +6,9 @@
 #   /config/vyfocus/vyfocus.pyz                      from the releases
 #   /config/vyfocus/header                           one line: Authorization: Bearer <token>   (chmod 600)
 #
+# vyfocus shows the router under its host name.
 # `strip` removes the secrets before anything leaves the router.
-URL=https://vyfocus.home.example/api/config
+URL=https://vyfocus.home.example/api/config/$(hostname)
 
 (
     config=$(/opt/vyatta/bin/vyatta-op-cmd-wrapper show configuration json |

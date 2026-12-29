@@ -9,6 +9,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **Everything else in the config**: networks, NAT, DHCP, DNS, NTP, WireGuard, static routes and BGP. Settings that vyfocus doesn't know are listed as they are, never dropped.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
+- **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
 
 Secrets (passwords, keys, tokens) are removed as the first step, before anything is shown or stored.
 
@@ -55,16 +56,20 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 |---|---|
 | `VYFOCUS_TOKEN` | needed to send configs; without it, uploads are off |
 | `VYFOCUS_PROMETHEUS` | address of a Prometheus, for the live numbers (optional) |
-| `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="gateway"` |
+| `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="{router}"`; `{router}` becomes the name of the router |
 | `VYFOCUS_DATA` | folder for the configs, `/data` in the container |
 
 **There is no login for reading.** Put vyfocus behind whatever protects your other internal pages.
 
-**Send it a config** whenever it changes. Unchanged configs are not stored again.
+**Send it a config** whenever it changes, under a name for the router (here `gateway`). Unchanged configs are not stored again.
 
 ```bash
-python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" --data-binary @- https://vyfocus.home.example/api/config
+python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" --data-binary @- https://vyfocus.home.example/api/config/gateway
 ```
+
+**Several routers**: send each config under its own name. A new name needs no setup; to remove a router, delete its folder in `/data`. For the live numbers, use the same names as in the labels of your Prometheus. Each router is looked at on its own: vyfocus doesn't follow traffic from one router to the next.
+
+![Start page with two routers](docs/routers.jpg)
 
 `strip` is optional, since the server removes secrets too, but with it they don't leave the machine. This fits into the job that deploys your config, or into a hook on the router: [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) (not tested on a real VyOS yet).
 
@@ -99,7 +104,7 @@ python3 -m test.fake_prometheus
 ```
 
 ```bash
-VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="gateway"' vyfocus serve
+VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="{router}"' vyfocus serve
 ```
 
 ```bash

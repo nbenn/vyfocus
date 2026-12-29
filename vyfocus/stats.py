@@ -42,8 +42,14 @@ class StatsError(Exception):
 
 class Prometheus:
     def __init__(self, url, labels='', timeout=5):
-        """labels: what selects the router, e.g. 'node="gateway"'"""
+        """labels: what selects the router, e.g. 'node="{router}"'"""
         self.url, self.labels, self.timeout = url.rstrip('/'), labels.strip().strip('{}'), timeout
+
+    def router(self, name, only):
+        """The same for one router; only: there are no others"""
+        if '{router}' not in self.labels and not only:
+            raise StatsError('VYFOCUS_PROMETHEUS_LABELS needs {router} to tell the routers apart')
+        return Prometheus(self.url, self.labels.replace('{router}', name), self.timeout)
 
     def _query(self, query):
         """Adds the labels to every metric"""

@@ -9,7 +9,7 @@ from test import fake_prometheus
 from vyfocus import report
 from vyfocus.config import ConfigError, load_file
 from vyfocus.stats import Prometheus, StatsError
-from vyfocus.store import Store
+from vyfocus.store import Routers, Store
 
 try:
     from fastapi.testclient import TestClient
@@ -59,6 +59,15 @@ class Stats(WithPrometheus):
         ask = Prometheus('http://192.0.2.1')._query
         self.assertEqual(ask('a{} - b{mode="idle"}'), 'a{} - b{mode="idle"}')
 
+    def test_routers(self):
+        both = Prometheus(self.prometheus.url, 'node="{router}"')
+        self.assertEqual(both.router('gateway', only=False).now()['connections'], 1843)
+        self.assertEqual(both.router('gateway2', only=False).now()['connections'], 184)
+        self.assertIsNone(both.router('other', only=False).now()['uptime'])
+        self.assertEqual(self.prometheus.router('any', only=True).now()['cores'], 4)
+        with self.assertRaises(StatsError):  # both would show the numbers of the same router
+            self.prometheus.router('gateway2', only=False)
+
     def test_problems_do_not_show_the_address(self):
         self.fake.broken = True
         with self.assertRaises(StatsError) as e:
@@ -84,6 +93,19 @@ class History(unittest.TestCase):
     def test_unknown_versions(self):
         for name in ('../secret', '', '1234567890-000000000000'):
             self.assertIsNone(self.store.load(name))
+
+    def test_routers(self):
+        routers = Routers(self.folder)
+        first, _ = routers.add('b', load_file(OLD))
+        self.assertEqual(routers.add('a.example', load_file(OLD))[1], True)
+        self.assertEqual(routers.names(), ['a.example', 'b'])
+        self.assertEqual([v['id'] for v in routers.get('b').versions()], [first])
+        for name in ('', '.', '..', '../b', 'a/b', '.hidden', 'a"', 'a b', 'a\n', 'x' * 64):
+            self.assertRaises(ConfigError, routers.add, name, {})
+            self.assertIsNone(routers.get(name))
+        os.makedirs(os.path.join(self.folder, 'empty'))
+        self.assertIsNone(routers.get('empty'))
+        self.assertEqual(sorted(os.listdir(self.folder)), ['a.example', 'b', 'empty'])
 
     def test_secrets_never_reach_the_disk(self):
         version, _ = self.store.add({'system': {'login': {'user': {'a': {'authentication': {
@@ -113,41 +135,65 @@ class Web(WithPrometheus):
         self.folder = folder.name
         self.web = TestClient(create_app(self.folder, 'token', self.prometheus))
 
-    def send(self, text, token='token'):
-        return self.web.post('/api/config', content=text, headers={'Authorization': f'Bearer {token}'})
+    def send(self, text, token='token', router='gateway'):
+        return self.web.post('/api/config/' + router, content=text, headers={'Authorization': f'Bearer {token}'})
 
     def test_history(self):
-        self.assertEqual(self.web.get('/api/versions').json(), {'versions': [], 'stats': True})
+        self.assertEqual(self.web.get('/api/routers').json(), {'routers': [], 'stats': True})
         old = self.send(read(OLD)).json()
         self.assertTrue(old['new'])
         self.assertFalse(self.send(read(OLD)).json()['new'])
         new = self.send(read(NEW)).json()
-        self.assertEqual(len(self.web.get('/api/versions').json()['versions']), 2)
-        self.assertEqual(self.web.get('/api/versions/' + old['id']).json()['host'], 'gateway')
-        result = self.web.get('/api/compare', params={'old': old['id'], 'new': new['id']}).json()
-        self.assertTrue(result['allows'])
-        self.assertEqual(self.web.get('/api/versions/nothing').status_code, 404)
-        self.assertEqual(self.web.get('/api/compare', params={'old': 'x', 'new': new['id']}).status_code, 404)
+        self.assertEqual([v['id'] for v in self.web.get('/api/routers').json()['routers'][0]['versions']],
+                         [new['id'], old['id']])
+        self.assertEqual(self.web.get('/api/routers/gateway/versions/' + old['id']).json()['host'], 'gateway')
+        self.assertTrue(self.compare('gateway/' + old['id'], 'gateway/' + new['id']).json()['allows'])
+        self.assertEqual(self.web.get('/api/routers/gateway/versions/nothing').status_code, 404)
+        self.assertEqual(self.web.get('/api/routers/other/versions/' + old['id']).status_code, 404)
+        for name in ('x', '', 'gateway/x', 'other/' + old['id']):
+            self.assertEqual(self.compare(name, 'gateway/' + new['id']).status_code, 404, name)
+
+    def compare(self, old, new):
+        return self.web.get('/api/compare', params={'old': old, 'new': new})
+
+    def test_several_routers(self):
+        one = self.send(read(OLD)).json()['id']
+        two = self.send(read(NEW), router='gateway2').json()['id']
+        found = self.web.get('/api/routers').json()['routers']
+        self.assertEqual([(r['name'], [v['id'] for v in r['versions']]) for r in found],
+                         [('gateway', [one]), ('gateway2', [two])])
+        self.assertTrue(self.compare('gateway/' + one, 'gateway2/' + two).json()['allows'])
+        # These labels select one fixed router
+        answer = self.web.get('/api/routers/gateway2/stats')
+        self.assertEqual(answer.status_code, 502)
+        self.assertIn('{router}', answer.json()['detail'])
+        web = TestClient(create_app(self.folder, '', Prometheus(self.prometheus.url, 'node="{router}"')))
+        self.assertEqual(web.get('/api/routers/gateway2/stats').json()['connections'], 184)
+        self.assertEqual(web.get('/api/routers/other/stats').status_code, 404)
 
     def test_uploads_need_the_token(self):
         self.assertEqual(self.send(read(OLD), 'wrong').status_code, 401)
-        self.assertEqual(self.web.post('/api/config', content='x').status_code, 401)
+        self.assertEqual(self.web.post('/api/config/gateway', content='x').status_code, 401)
         off = TestClient(create_app(self.folder))
-        self.assertEqual(off.post('/api/config', content='x', headers={'Authorization': 'Bearer '}).status_code, 403)
-        self.assertEqual(self.web.get('/api/versions').json()['versions'], [])
+        self.assertEqual(off.post('/api/config/gateway', content='x', headers={'Authorization': 'Bearer '}).status_code, 403)
+        self.assertEqual(self.web.get('/api/routers').json()['routers'], [])
 
     def test_bad_uploads(self):
         for text in ('', '{"a": ', b'\xff\xfe', 'set interfaces "x'):
             self.assertEqual(self.send(text).status_code, 400, text)
         self.assertEqual(self.send('x' * 5_000_001).status_code, 413)
+        self.assertEqual(self.send(read(OLD), router='a%20b').status_code, 400)
+        self.assertEqual(self.web.get('/api/routers').json()['routers'], [])
 
     def test_stats(self):
-        self.assertEqual(self.web.get('/api/stats').json()['cores'], 4)
-        self.assertEqual(len(self.web.get('/api/traffic?span=6h').json()['times']), 73)
-        self.assertEqual(self.web.get('/api/traffic?span=5y').status_code, 400)
+        self.assertEqual(self.web.get('/api/routers/gateway/stats').status_code, 404)
+        self.send(read(OLD))
+        self.assertEqual(self.web.get('/api/routers/gateway/stats').json()['cores'], 4)
+        self.assertEqual(len(self.web.get('/api/routers/gateway/traffic?span=6h').json()['times']), 73)
+        self.assertEqual(self.web.get('/api/routers/gateway/traffic?span=5y').status_code, 400)
         self.fake.broken = True
-        self.assertEqual(self.web.get('/api/stats').status_code, 502)
-        self.assertEqual(TestClient(create_app(self.folder)).get('/api/stats').status_code, 404)
+        self.assertEqual(self.web.get('/api/routers/gateway/stats').status_code, 502)
+        self.assertEqual(TestClient(create_app(self.folder)).get('/api/routers/gateway/stats').status_code, 404)
 
     def test_page(self):
         with mock.patch('vyfocus.server.page', return_value=PAGE):

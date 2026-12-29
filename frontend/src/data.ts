@@ -83,6 +83,7 @@ export type Comparison = {
   access_changed: boolean; changed: boolean
 }
 export type Version = { id: string; time: number }
+export type Router = { name: string; versions: Version[] }
 type Values = Record<string, number | null>
 export type Stats = {
   uptime: number | null; cpu: number | null; cores: number | null; load: number | null

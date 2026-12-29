@@ -49,7 +49,7 @@ spec:
             - name: VYFOCUS_PROMETHEUS
               value: http://prometheus.monitoring.svc:9090
             - name: VYFOCUS_PROMETHEUS_LABELS
-              value: node="gateway"
+              value: node="{router}"  # {router} becomes the name under which the config was sent
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}
           livenessProbe:

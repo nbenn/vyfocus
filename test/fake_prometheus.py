@@ -1,4 +1,4 @@
-"""A Prometheus with invented numbers for the example router.
+"""A Prometheus with invented numbers for two routers, gateway and gateway2.
 
 For the tests, and to try the web page: python3 -m test.fake_prometheus
 """
@@ -29,8 +29,6 @@ def rate(device, metric, t):
 
 
 class Handler(BaseHTTPRequestHandler):
-    labels = 'node="gateway"'
-
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         params = dict(urllib.parse.parse_qsl(url.query))
@@ -38,14 +36,21 @@ class Handler(BaseHTTPRequestHandler):
         self.server.queries.append(query)
         # Every metric has to be limited to the router
         metrics = len(re.findall(r'\b(?:node|frr)_\w+', query))
-        if self.server.broken or query.count(self.labels) != metrics:
+        routers = re.findall(r'node="([^"]*)"', query)
+        if self.server.broken or len(routers) != metrics or len(set(routers)) != 1:
             return self.answer({'status': 'error', 'error': 'bad query'}, 400)
+        size = {'gateway': 1, 'gateway2': 0.1}.get(routers[0])
+        if size is None:
+            return self.answer(self.result([]))
         if url.path == '/api/v1/query_range':
             start, end, step = (int(params[k]) for k in ('start', 'end', 'step'))
             return self.answer(self.result([
-                {'metric': {'device': d}, 'values': [[t, str(rate(d, query, t))] for t in range(start, end + 1, step)]}
+                {'metric': {'device': d}, 'values': [[t, str(size * rate(d, query, t))] for t in range(start, end + 1, step)]}
                 for d in DEVICES]))
-        self.answer(self.result(self.now(query.replace(self.labels, 'L'))))
+        rows = self.now(re.sub('node="[^"]*"', 'L', query))
+        if 'rate(' in query or 'entries{' in query or 'load' in query:
+            rows = [r | {'value': [r['value'][0], str(round(size * float(r['value'][1]), 0 if 'entries{' in query else 2))]} for r in rows]
+        self.answer(self.result(rows))
 
     @staticmethod
     def result(rows):
