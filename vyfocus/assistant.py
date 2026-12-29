@@ -34,6 +34,9 @@ class Source:
         """Newest first: [{id, time}]"""
         return []
 
+    def status(self, router):
+        return None
+
     def tree(self, router, version=None):
         raise NotImplementedError
 
@@ -58,6 +61,9 @@ class Stored(Source):
 
     def versions(self, router):
         return self.routers.get(router).versions()
+
+    def status(self, router):
+        return self.routers.get(router).status()
 
     def tree(self, router, version=None):
         store = self.routers.get(router)
@@ -142,6 +148,20 @@ def server(source):
                  if x == path.strip() or x.startswith(path.strip() + ' ')]
         most = 5 * MOST
         return found[:most] + [f'... and {len(found) - most} more, use a longer path'] * (len(found) > most)
+
+    @tool
+    def router_status(part: str, router: str = '') -> dict[str, Any]:
+        """What the router was doing at `time` (Unix seconds). part: system (version, uptime, disk), rules (packets
+        per firewall rule since the firewall was last loaded; rule `default` is the default action), leases (DHCP),
+        wireguard, ipsec, openvpn or vrrp"""
+        parts = ('system', 'rules', 'leases', 'wireguard', 'ipsec', 'openvpn', 'vrrp')
+        if part not in parts:
+            raise ConfigError('part is one of: ' + ', '.join(parts))
+        found = source.status(pick(router))
+        if not found:
+            raise ConfigError('this router has not sent its status')
+        wanted = ('version', 'uptime', 'disk') if part == 'system' else (part,)
+        return {'time': found['time']} | {k: found[k] for k in wanted if k in found}
 
     @tool
     def compare_configs(old_router: str = '', old_version: str = '', new_router: str = '', new_version: str = '') -> str:

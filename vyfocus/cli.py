@@ -1,4 +1,4 @@
-"""Command line: vyfocus report | compare | check | strip | serve | mcp"""
+"""Command line: vyfocus report | compare | check | strip | status | serve | mcp"""
 import argparse
 import json
 import os
@@ -58,6 +58,15 @@ def _strip(args):
     return 0
 
 
+def _status(args):
+    from .status import collect
+    found = collect()
+    if not found:
+        raise ConfigError('nothing could be read; run this on the router, as root')
+    print(json.dumps(found))
+    return 0
+
+
 def _serve(args):
     try:
         from .server import run
@@ -86,6 +95,9 @@ def main(argv=None):
     c.add_argument('--access', action='store_true', help='exit with 1 only if who may reach what changes')
     c.add_argument('--json', action='store_true')
     c.set_defaults(run=_compare)
+
+    c = commands.add_parser('status', help='on the router: rule counters, leases, VPNs and more, for the web version')
+    c.set_defaults(run=_status)
 
     c = commands.add_parser('check', help='may one address open a connection to another?',
                             description='Exit code: 0 allowed, 1 not (or not always), 2 error')

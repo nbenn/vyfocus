@@ -1,7 +1,7 @@
 """The web page: for each router the newest config, its history and live numbers from Prometheus.
 
-It never contacts a router. Configs come in by `POST /api/config/<router>`, which
-needs the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
+It never contacts a router. Configs come in by `POST /api/config/<router>`, and what
+the router is doing by `POST /api/status/<router>`. Both need the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
 protects your other internal pages.
 
 LLMs can ask at /mcp, with the token from VYFOCUS_MCP_TOKEN.
@@ -11,6 +11,7 @@ VYFOCUS_PROMETHEUS, VYFOCUS_PROMETHEUS_LABELS
 """
 import functools
 import hmac
+import json
 import os
 import time
 
@@ -25,6 +26,7 @@ from .config import ConfigError, load
 from .model import build
 from .report import page
 from .stats import RANGES, Prometheus, StatsError
+from .status import clean
 from .store import Routers
 
 MAX_SIZE = 5_000_000
@@ -109,8 +111,12 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
         except StatsError as e:
             raise HTTPException(502, str(e)) from None
 
-    @app.post('/api/config/{router}')
-    async def add(router: str, request: Request):
+    @app.get('/api/routers/{router}/status')
+    def status(router: str):
+        """The last one the router has sent, or null"""
+        return store(router).status()
+
+    async def upload(request):
         if not token:
             raise HTTPException(403, 'uploads are off: VYFOCUS_TOKEN is not set')
         if not allowed(request, token):
@@ -119,16 +125,34 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
         async for chunk in request.stream():
             body += chunk
             if len(body) > MAX_SIZE:
-                raise HTTPException(413, 'the config is too large')
+                raise HTTPException(413, 'this is too large')
+        try:
+            return body.decode('utf-8')
+        except UnicodeDecodeError:
+            raise HTTPException(400, 'not a text file') from None
+
+    @app.post('/api/status/{router}')
+    async def set_status(router: str, request: Request):
+        text = await upload(request)
 
         def store_it():
-            new = load(body.decode('utf-8'))
+            store(router).set_status(clean(json.loads(text)))
+        try:
+            await run_in_threadpool(store_it)
+        except (ConfigError, ValueError, RecursionError):
+            raise HTTPException(400, 'this is not the output of `vyfocus status`') from None
+        return {'ok': True}
+
+    @app.post('/api/config/{router}')
+    async def add(router: str, request: Request):
+        text = await upload(request)
+
+        def store_it():
+            new = load(text)
             build(new)  # refuse what can't be shown
             return routers.add(router, new)
         try:
             version, is_new = await run_in_threadpool(store_it)
-        except UnicodeDecodeError:
-            raise HTTPException(400, 'not a text file') from None
         except ConfigError as e:
             raise HTTPException(400, str(e)) from None
         return {'id': version, 'new': is_new}

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 
 from .config import ConfigError, strip
@@ -49,6 +50,23 @@ class Store:
                        reverse=True)
         return [{'id': n, 'time': int(n[:10])} for n in names]
 
+    def set_status(self, status):
+        """Only the newest one is kept"""
+        self._write('status.json', {'time': int(time.time()), **status})
+
+    def status(self):
+        try:
+            with open(os.path.join(self.folder, 'status.json'), encoding='utf-8') as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    def _write(self, name, data):
+        path = os.path.join(self.folder, name)
+        with tempfile.NamedTemporaryFile('w', dir=self.folder, suffix='.tmp', delete=False, encoding='utf-8') as f:
+            json.dump(data, f)
+        os.replace(f.name, path)
+
     def load(self, version):
         """Config tree, None if there is no such version"""
         if version not in {v['id'] for v in self.versions()}:
@@ -66,8 +84,5 @@ class Store:
             return newest['id'], False
         now = max(int(time.time()), newest['time'] + 1 if newest else 0)
         version = f'{now}-{digest}'
-        path = os.path.join(self.folder, version + '.json')
-        with open(path + '.tmp', 'w', encoding='utf-8') as f:
-            json.dump(tree, f)
-        os.replace(path + '.tmp', path)
+        self._write(version + '.json', tree)
         return version, True
