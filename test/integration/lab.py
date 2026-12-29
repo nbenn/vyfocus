@@ -18,8 +18,9 @@ TOKEN = 'integration-test'
 MANAGEMENT = 'eth4'
 COMMENT = 'integration test'
 TCP, UDP = (22, 25, 53, 80, 443, 445, 12345), (123, 12345, 51820)
-# The first example key pair of RFC 7748, chapter 6.1
+# The example keys of RFC 7748, chapter 6.1: of a device, and of the router
 KEY, PUBLIC = 'dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=', 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo='
+ROUTER_KEY = 'XasIfmJKikt54X+Lg4AO5m87sSkmGLb9HC+LJ/+I4Os='
 
 COMMON = f"""
 interfaces ethernet {MANAGEMENT} address dhcp
@@ -35,7 +36,7 @@ LABS = {
         'without': ('interfaces ethernet eth0 address', 'system login user'),
         'replace': {'cHVibGljcHVibGljcHVibGljcHVibGljcHVibGljcHU=': PUBLIC},
         'more': f"""
-            interfaces wireguard wg0 private-key {KEY}
+            interfaces wireguard wg0 private-key {ROUTER_KEY}
             interfaces ethernet eth0 address 203.0.113.2/25
             firewall zone lab member interface {MANAGEMENT}
             firewall zone lab from local firewall name ALL
@@ -75,7 +76,7 @@ LABS = {
         'without': ('container', 'system login user'),
         'replace': {'https://lists.example.net': f'http://{HOST}:{FILES}'},
         'more': f"""
-            interfaces wireguard wg0 private-key {KEY}
+            interfaces wireguard wg0 private-key {ROUTER_KEY}
             interfaces wireguard wg0 peer head public-key bGFwdG9wbGFwdG9wbGFwdG9wbGFwdG9wbGFwdG9wbGE=
             vpn ipsec authentication psk warehouse id 203.0.113.10
             vpn ipsec authentication psk warehouse id 203.0.113.77
