@@ -7,6 +7,7 @@ import { bits, bytes, type Cell, duration, type Family, get, type Model, type St
 import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
 import { EventLine, useEvents } from "./events"
+import { ServiceProblems } from "./services"
 import { ago, old, type Status, useStatus } from "./status"
 import { Choice, Mono, Nothing, Section } from "./parts"
 
@@ -33,6 +34,7 @@ export function OverviewPage({ model, stats, router, error, changed }: { model: 
         </>}
       </div>
       <StatusLine />
+      <ServiceProblems router={router} />
       <Problems router={router} />
       {stats && <TrafficCard model={model} stats={stats} router={router} />}
       <div className="grid gap-6 xl:grid-cols-2">

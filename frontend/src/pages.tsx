@@ -2,7 +2,7 @@
 import { ArrowRight, ArrowRightLeft, Boxes, Clock, Globe, KeyRound, ListTree, Network as NetworkIcon, Route, Server, Tags } from "lucide-react"
 import { RuleSetView } from "./access"
 import { bits, duration, type Family, type Model, type Nat, type Stats, when, zoned } from "./data"
-import { Address, DataTable, Entries, List, Mono, Nothing, Off, Section } from "./parts"
+import { Address, DataTable, DeviceLink, Entries, List, Mono, Nothing, Off, Section } from "./parts"
 import { Handshake, useStatus } from "./status"
 import { Tables } from "./tables"
 import { Badge } from "./ui/badge"
@@ -58,7 +58,7 @@ function Leases({ model }: { model: Model }) {
   return (
     <Section title="Devices right now" icon={<Server />} text="Addresses that the DHCP server has given out">
       <DataTable rows={leases} empty="No leases." search={(l) => `${l.address} ${l.name} ${l.mac} ${fixed.get(l.address) ?? ""}`} columns={[
-        { title: "Address", cell: (l) => <Mono>{l.address}</Mono> },
+        { title: "Address", cell: (l) => <DeviceLink address={l.address}><Mono>{l.address}</Mono></DeviceLink> },
         { title: "Name", cell: (l) => <>{fixed.get(l.address) ?? (l.name || "–")} {fixed.has(l.address) && <Badge variant="outline">fixed</Badge>}</> },
         { title: "MAC", cell: (l) => <Mono>{l.mac || "–"}</Mono> },
         { title: "Until", cell: (l) => l.end ? when(l.end) : "–" }]} />

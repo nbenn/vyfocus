@@ -1,14 +1,16 @@
-import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, History, Globe, KeyRound, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
+import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, History, Globe, HeartPulse, KeyRound, Laptop, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
 import { type ReactNode, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { AccessPage } from "./access"
 import { embedded, get, type Model, type Router, when } from "./data"
+import { DevicesPage } from "./devices"
 import { EventsPage } from "./events"
 import { HistoryPage } from "./history"
 import { cn } from "./lib/utils"
 import { MapPage } from "./map"
 import { OverviewPage } from "./overview"
 import { DhcpPage, DnsPage, NatPage, NetworksPage, RestPage, RoutingPage, RulesPage, VpnPage } from "./pages"
+import { ServicesPage } from "./services"
 import { SearchBox } from "./search"
 import { StatusContext, useFetchedStatus } from "./status"
 import { Tables } from "./tables"
@@ -16,15 +18,18 @@ import { RoutersPage, useStats } from "./routers"
 import "./style.css"
 
 const PAGES: [string, string, LucideIcon][] = [
-  ["overview", "Overview", LayoutDashboard], ["map", "Network map", MapIcon], ["events", "Events", History], ["access", "Who may reach what", ShieldCheck], ["rules", "Rule sets and groups", ListTree],
+  ["overview", "Overview", LayoutDashboard], ["map", "Network map", MapIcon], ["events", "Events", History], ["health", "Service health", HeartPulse], ["devices", "Devices", Laptop], ["access", "Who may reach what", ShieldCheck], ["rules", "Rule sets and groups", ListTree],
   ["networks", "Networks", Network], ["nat", "Address translation", ArrowRightLeft], ["dhcp", "DHCP", Server], ["dns", "DNS and time", Globe],
   ["vpn", "VPN", KeyRound], ["routing", "Routing", Route], ["policies", "Routing policies", Signpost],
   ["availability", "Availability and load", Scale], ["system", "System", Settings], ["services", "Other services", Boxes], ["rest", "Everything else", MoreHorizontal], ["history", "Changes", GitCompareArrows],
 ]
+/** These need the server */
+const ONLINE = ["events", "health", "devices", "history"]
 const report = embedded()
 
 function usePage() {
-  const read = () => { const h = location.hash.slice(1); return PAGES.some((p) => p[0] === h) ? h : report ? "access" : "overview" }
+  // #devices/192.0.2.10 is the page about one device
+  const read = () => { const h = location.hash.slice(1); return PAGES.some((p) => p[0] === h.split("/")[0]) ? h : report ? "access" : "overview" }
   const [page, setPage] = useState(read)
   useEffect(() => {
     const change = () => { setPage(read()); scrollTo(0, 0) }
@@ -71,7 +76,7 @@ const Message = ({ children }: { children: ReactNode }) => <main className="mx-a
 
 /** All pages of one router; a report file has no router, only a model */
 function RouterView({ router, routers, live, theme }: { router?: Router; routers: Router[]; live: boolean; theme: ReactNode }) {
-  const page = usePage()
+  const [page, detail = ""] = usePage().split("/")
   const [model, setModel] = useState<Model | null>(report)
   const [version, setVersion] = useState("")
   const [error, setError] = useState("")
@@ -92,7 +97,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
   if (!model) return <Message>{error || "Loading"}</Message>
 
   const optional = ["policies", "availability", "system", "services"]
-  const pages = PAGES.filter(([id]) => id === "history" || id === "events" ? !report : !optional.includes(id) || model.tables.some((t) => t.page === id))
+  const pages = PAGES.filter(([id]) => ONLINE.includes(id) ? !report : !optional.includes(id) || model.tables.some((t) => t.page === id))
   const props = { model, stats }
   return (
     <StatusContext.Provider value={version ? null : status}><div className="min-h-screen lg:grid lg:grid-cols-[15.5rem_1fr]">
@@ -125,6 +130,8 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
         {version && <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">This is an older config. <button className="font-medium underline" onClick={() => setVersion("")}>Show the current one</button></p>}
         {page === "overview" && <OverviewPage model={model} stats={stats} router={name} error={statsError} changed={versions.find((v) => v.id === shown)?.time ?? Infinity} />}
         {page === "events" && name && <EventsPage model={model} router={name} />}
+        {page === "health" && name && <ServicesPage router={name} />}
+        {page === "devices" && name && <DevicesPage model={model} router={name} address={detail.replaceAll("%3A", ":")} />}
         {page === "map" && <MapPage key={shown} {...props} />}
         {page === "access" && <AccessPage key={shown} model={model} />}
         {page === "rules" && <RulesPage {...props} />}

@@ -61,8 +61,14 @@ export const Mono = ({ children, className }: { children: ReactNode; className?:
   <span className={cn("font-mono text-[0.8rem]", className)}>{children}</span>
 )
 
+/** To the page about a device; only the web version has it */
+export const DeviceLink = ({ address, children }: { address: string; children: ReactNode }) => (
+  <a href={`#devices/${encodeURIComponent(address)}`} className="underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary">{children}</a>
+)
+
 /** An address with the name it has in the config */
-export function Address({ item }: { item: Item }) {
+export function Address({ item, link }: { item: Item; link?: boolean }) {
+  if (link) return <DeviceLink address={item.text}><Address item={item} /></DeviceLink>
   if (!item.name) return <Mono>{item.text}</Mono>
   return <span className="whitespace-nowrap"><span className="font-medium">{item.name}</span> <Mono className="text-muted-foreground">{item.text}</Mono></span>
 }

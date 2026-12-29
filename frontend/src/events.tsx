@@ -1,16 +1,16 @@
 /** What has happened on the router: see vyfocus/events.py */
-import { AlertTriangle, Ban, Cable, GitCompareArrows, HeartPulse, History, Laptop, LogIn, type LucideIcon, ShieldAlert } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { AlertTriangle, Ban, Bug, Cable, GitCompareArrows, HeartPulse, History, Laptop, LogIn, type LucideIcon, ShieldAlert } from "lucide-react"
+import { type ReactNode, useState } from "react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
-import { type Family, get, type Item, type Model, when } from "./data"
+import { type Family, type Item, type Model, useFetched, when } from "./data"
 import { cn } from "./lib/utils"
 import { Address, Choice, DataTable, List, Mono, Nothing, Section } from "./parts"
 import { ago } from "./status"
 
 type Top = { count: number; last: number; others: string[]; different: number }
-type RuleOf = { family: Family; ruleset: string; rule: string }
+export type RuleOf = { family: Family; ruleset: string; rule: string }
 export type Event = { kind: Kind; bad: boolean; text: string; count: number; first: number; last: number }
-type Kind = "login" | "config" | "connection" | "device" | "health"
+type Kind = "login" | "config" | "connection" | "device" | "health" | "error"
 export type Events = {
   time: number; since: number; internet: boolean; events: Event[]
   hours: { hour: number; internet: number; inside: number }[]
@@ -23,21 +23,12 @@ type Days = "1" | "7"
 
 /** undefined: not there yet, null: the router has never sent any */
 export function useEvents(router: string, days: Days) {
-  const [events, setEvents] = useState<Events | null | undefined>(undefined)
-  const [error, setError] = useState("")
-  useEffect(() => {
-    if (!router) return
-    let current = true
-    const load = () => get<Events | null>(`/api/routers/${router}/events?days=${days}`).then((e) => { if (current) { setEvents(e); setError("") } }, (e) => { if (current) setError(e.message) })
-    load()
-    const timer = setInterval(load, 60_000)
-    return () => { current = false; clearInterval(timer) }
-  }, [router, days])
-  return { events, error }
+  const { data, error } = useFetched<Events | null>(router && `/api/routers/${router}/events?days=${days}`)
+  return { events: data, error }
 }
 
 export const KINDS: Record<Kind, [string, LucideIcon]> = {
-  login: ["Logins", LogIn], config: ["Config", GitCompareArrows], connection: ["Connections", Cable], device: ["Devices", Laptop], health: ["Health", HeartPulse],
+  login: ["Logins", LogIn], config: ["Config", GitCompareArrows], connection: ["Connections", Cable], device: ["Devices", Laptop], health: ["Health", HeartPulse], error: ["Logged errors", Bug],
 }
 
 export function EventsPage({ model, router }: { model: Model; router: string }) {
@@ -100,8 +91,8 @@ function Blocked({ model, events, days }: { model: Model; events: Events; days: 
       </Section>
       {inside.length > 0 && <Section title={events.internet ? "Blocked from inside" : "Blocked"} icon={<ShieldAlert />} text="Your own devices. If something doesn't work, the reason is often here.">
         <DataTable rows={inside} empty="" search={(x) => JSON.stringify(x)} columns={[
-          { title: "From", cell: (x) => <><Address item={x.source} /><div className="text-xs text-muted-foreground">{x.from}</div></> },
-          { title: "To", cell: (x) => <><Address item={x.target} /><div className="text-xs text-muted-foreground">{x.to}</div></> },
+          { title: "From", cell: (x) => <><Address item={x.source} link /><div className="text-xs text-muted-foreground">{x.from}</div></> },
+          { title: "To", cell: (x) => <><Address item={x.target} link /><div className="text-xs text-muted-foreground">{x.to}</div></> },
           { title: "Service", cell: (x) => <Mono>{x.service}</Mono> },
           { title: "Blocked by", cell: (x) => <RuleName model={model} rule={x} /> },
           { title: "Packets", cell: count }, { title: "Last", cell: last },
@@ -124,7 +115,7 @@ function Blocked({ model, events, days }: { model: Model; events: Events; days: 
   )
 }
 
-function RuleName({ model, rule }: { model: Model; rule: RuleOf }) {
+export function RuleName({ model, rule }: { model: Model; rule: RuleOf }) {
   const found = model.access[rule.family]?.rulesets[rule.ruleset]?.rules.find((r) => r.number === rule.rule)
   if (rule.ruleset === "state-policy") return <>state policy, {rule.rule}<div className="text-xs text-muted-foreground">belongs to no known connection</div></>
   return <a href={rule.ruleset.startsWith("zone ") ? "#access" : "#rules"} className="hover:text-primary"><Mono>{rule.ruleset}</Mono> {rule.rule === "default" ? "default action" : `rule ${rule.rule}`}{rule.family === "ipv6" && " (IPv6)"}<div className="text-xs text-muted-foreground">{found?.description}</div></a>

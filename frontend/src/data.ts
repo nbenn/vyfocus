@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react"
+
 /** What the backend sends: see vyfocus/model.py, compare.py and stats.py */
 export type Item = { text: string; name: string }
 export type Side = { not: boolean; items: Item[] }
@@ -106,6 +108,21 @@ export async function get<T>(path: string): Promise<T> {
     throw new Error(detail || `The server answers ${answer.status}`)
   }
   return answer.json()
+}
+
+/** Asks again every minute. An empty path asks nothing */
+export function useFetched<T>(path: string) {
+  const [data, setData] = useState<T | undefined>(undefined)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    if (!path) return
+    let current = true
+    const load = () => get<T>(path).then((x) => { if (current) { setData(x); setError("") } }, (e) => { if (current) setError(e.message) })
+    load()
+    const timer = setInterval(load, 60_000)
+    return () => { current = false; clearInterval(timer) }
+  }, [path])
+  return { data, error }
 }
 
 /** Without zones in the config, `zones` has groups of interfaces and the router */

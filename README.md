@@ -13,6 +13,8 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
 - **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, disk.
 - **What has happened there**: blocked packets and the rule behind each, logins, config changes, connections going up and down, new devices, failed services.
+- **Service health**: every service in the config, and whether it works, with a few numbers: DNS, DHCP ranges, time, VPNs, BGP, OSPF and BFD neighbours, HAProxy, certificates, containers and more. It also tells when a change of the config is not saved.
+- **Devices**: for each one what it may reach, what may reach it, port forwarding to it, and what was blocked.
 - **Hints for cleaning up**: rules that never apply or had no packet for a while, unused rule sets and groups, port forwarding that the firewall blocks.
 - **Questions from an LLM** through MCP, answered by the same evaluation of the firewall.
 - **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
@@ -23,6 +25,7 @@ Secrets (passwords, keys, tokens) are removed as the first step, before anything
 |---|---|
 | ![Overview](docs/overview.png) | ![Rules behind a cell](docs/rules.jpg) |
 | ![Network map](docs/map.jpg) | ![Events](docs/events.jpg) |
+| ![Service health](docs/health.jpg) | ![One device](docs/device.jpg) |
 
 ## Report as a file
 
@@ -98,7 +101,7 @@ set service monitoring prometheus node-exporter listen-address 192.0.2.1
 set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 ```
 
-**What the router is doing** is not in those exporters, so the router sends it itself: `vyfocus.pyz status` collects it with the scripts behind the `show` commands and `nft`, and [deploy/vyos-status.sh](deploy/vyos-status.sh) sends it every few minutes. vyfocus never logs in to the router. The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
+**What the router is doing**, and whether its services work, is not in those exporters, so the router sends it itself: `vyfocus.pyz status` collects it with the scripts behind the `show` commands and `nft`, and [deploy/vyos-status.sh](deploy/vyos-status.sh) sends it every few minutes. vyfocus never logs in to the router. The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
 
 **Events** come with the same report. The router reads its own journal and sends sentences such as "failed login as admin from 203.0.113.99" and the addresses and ports of blocked packets, never lines of the log. vyfocus keeps them for 7 days.
 
@@ -107,7 +110,8 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 - For each hour, the 100 most frequent kinds of blocked packets have details; the chart counts all of them, up to 50,000 lines of the log in one report.
 - A device is new if its MAC address had no DHCP lease before. Phones that change their address show up again.
 - Anyone who can open the page sees who logged in and which device was blocked where.
-- Not covered yet: BFD, HAProxy, certificates, and the L2TP, SSTP and PPPoE servers.
+- Many services log little. So vyfocus also compares each report with the one before and notes what changed: a WireGuard peer that connects or goes quiet (no contact for 5 minutes, which is normal for an idle one), a HAProxy server that is down, an address range that is nearly full.
+- Whatever else a program logs as an error is counted by program, without the text.
 
 For whole logs, use Loki or a similar tool.
 
@@ -115,7 +119,7 @@ This follows the source code of VyOS, and for the events the usual messages of O
 
 ## Ask an LLM
 
-vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions, and see the router's last status and events. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
+vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions, see the router's last status, events and service health, and look up a device. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
 
 With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/nbenn/vyfocus"`):
 
@@ -139,9 +143,7 @@ claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --heade
 - What vyfocus does not understand in a rule makes the cell *unclear*. It never guesses.
 - NAT is listed, not computed into the table: the firewall sees the translated addresses.
 
-- `check` finds the interface behind an address by the addresses and static routes in the config. It doesn't know routes learned from BGP, OSPF or DHCP.
-
-Ideas for later: states of OSPF and BFD.
+- `check` and the page about a device find the interface behind an address by the addresses and static routes in the config. It doesn't know routes learned from BGP, OSPF or DHCP.
 
 ## Development
 
