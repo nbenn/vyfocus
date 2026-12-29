@@ -10,7 +10,7 @@ export type Rule = {
 }
 export type RuleSet = {
   name: string; description: string; default: string; default_given: boolean; default_jump: string
-  used: boolean; rules: Rule[]
+  default_log: boolean; used: boolean; rules: Rule[]
 }
 export type Kind = "all" | "except" | "some" | "none" | "unclear"
 export type Cell = {
@@ -22,7 +22,7 @@ export type Family = "ipv4" | "ipv6"
 export type Access = { rulesets: Record<string, RuleSet>; cells: Cell[] }
 export type Zone = {
   name: string; interfaces: string[]; local: boolean; real: boolean; internet: boolean; description: string
-  default: string
+  default: string; default_log: boolean
 }
 export type Network = {
   interface: string; type: string; vlan: string; description: string; zone: string; addresses: string[]
@@ -79,7 +79,8 @@ export type Model = {
       }[]
     }
   }
-  tables: DataSection[]; lines: string[]
+  tables: DataSection[]; lines: string[]; unused_groups: string[]
+  lost_forwards: { number: string; target: string; decided_by: string }[]
   rest: { section: string; lines: string[] }[]
 }
 export type Change = { from: string[]; to: string; family: Family; text: string }
@@ -114,6 +115,23 @@ export const zoned = (model: Model) => model.zones.some((z) => z.real)
 export function embedded(): Model | null {
   const element = document.getElementById("data")
   return element ? JSON.parse(element.textContent!) : null
+}
+
+// --- IPv4 addresses ---
+
+export const number = (text: string) => {
+  const parts = text.split(".").map(Number)
+  return parts.length === 4 && parts.every((p) => Number.isInteger(p) && p >= 0 && p < 256) ? parts.reduce((n, p) => n * 256 + p, 0) : null
+}
+
+/** Do the first bits agree? */
+export const same = (a: number, b: number, bits: number) => Math.floor(a / 2 ** (32 - bits)) === Math.floor(b / 2 ** (32 - bits))
+
+/** Is an IPv4 address in a network such as 192.0.2.0/24? */
+export function inside(address: string, network: string) {
+  const [start, bits] = network.split("/")
+  const a = number(address), b = number(start)
+  return a !== null && b !== null && !!bits && same(a, b, Number(bits))
 }
 
 // --- numbers as text ---

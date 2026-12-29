@@ -6,11 +6,14 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 
 - **Who may reach what**: one table of all firewall zones, or of the interfaces if there are no zones, for IPv4 and IPv6. It is computed from the whole path of a packet (state policy, base chains, zone rule sets, jumps), not only looked up by rule set name.
 - **The rules behind each cell**, with group members and host names filled in.
+- **A map of the network**: internet, router, zones, networks and VPNs. Click a zone to see what it may reach.
 - **Everything else in the config**: networks, NAT, DHCP, DNS, VPNs, routing and its policies, VRRP, load balancing, users, containers and more. Settings that vyfocus doesn't know are listed as they are, never dropped.
 - **Search** in the whole config. An IPv4 address also finds the networks and ranges it is in.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
 - **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, disk.
+- **What has happened there**: blocked packets and the rule behind each, logins, config changes, connections going up and down, new devices, failed services.
+- **Hints for cleaning up**: rules that never apply or had no packet for a while, unused rule sets and groups, port forwarding that the firewall blocks.
 - **Questions from an LLM** through MCP, answered by the same evaluation of the firewall.
 - **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
 
@@ -19,6 +22,7 @@ Secrets (passwords, keys, tokens) are removed as the first step, before anything
 | | |
 |---|---|
 | ![Overview](docs/overview.png) | ![Rules behind a cell](docs/rules.jpg) |
+| ![Network map](docs/map.jpg) | ![Events](docs/events.jpg) |
 
 ## Report as a file
 
@@ -96,11 +100,22 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 
 **What the router is doing** is not in those exporters, so the router sends it itself: `vyfocus.pyz status` collects it with the scripts behind the `show` commands and `nft`, and [deploy/vyos-status.sh](deploy/vyos-status.sh) sends it every few minutes. vyfocus never logs in to the router. The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
 
-This follows the source code of VyOS, but has **not run on a real VyOS yet**. A part that can't be read is left out.
+**Events** come with the same report. The router reads its own journal and sends sentences such as "failed login as admin from 203.0.113.99" and the addresses and ports of blocked packets, never lines of the log. vyfocus keeps them for 7 days.
+
+- VyOS only logs blocked packets if the rule has `log` or the rule set has `default-log`. The page lists the places that don't.
+- Accepted connections are left out, even if they are logged.
+- For each hour, the 100 most frequent kinds of blocked packets have details; the chart counts all of them, up to 50,000 lines of the log in one report.
+- A device is new if its MAC address had no DHCP lease before. Phones that change their address show up again.
+- Anyone who can open the page sees who logged in and which device was blocked where.
+- Not covered yet: BFD, HAProxy, certificates, and the L2TP, SSTP and PPPoE servers.
+
+For whole logs, use Loki or a similar tool.
+
+This follows the source code of VyOS, and for the events the usual messages of OpenSSH, FRR, strongSwan and others. It has **not run on a real VyOS yet**. A part that can't be read is left out.
 
 ## Ask an LLM
 
-vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions and see the router's last status. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
+vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions, and see the router's last status and events. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
 
 With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/nbenn/vyfocus"`):
 
@@ -126,7 +141,7 @@ claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --heade
 
 - `check` finds the interface behind an address by the addresses and static routes in the config. It doesn't know routes learned from BGP, OSPF or DHCP.
 
-Ideas for later: states of OSPF and BFD, and the last blocked connections. Logs in general are better off in Loki or a similar tool.
+Ideas for later: states of OSPF and BFD.
 
 ## Development
 
@@ -144,7 +159,7 @@ python3 -m test.fake_prometheus
 VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="{router}"' vyfocus serve
 ```
 
-This sends an invented status for an example config:
+This sends an invented status for an example config, with events of three days:
 
 ```bash
 python3 -m test.fake_router examples/home.set | curl -H 'Authorization: Bearer dev' --data-binary @- http://127.0.0.1:8080/api/status/gateway

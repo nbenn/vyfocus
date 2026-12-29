@@ -6,10 +6,11 @@ import { zoneTitle } from "./access"
 import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic, zoned } from "./data"
 import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
-import { ago, old, useStatus } from "./status"
+import { EventLine, useEvents } from "./events"
+import { ago, old, type Status, useStatus } from "./status"
 import { Choice, Mono, Nothing, Section } from "./parts"
 
-export function OverviewPage({ model, stats, router, error }: { model: Model; stats: Stats | null; router: string; error: string }) {
+export function OverviewPage({ model, stats, router, error, changed }: { model: Model; stats: Stats | null; router: string; error: string; changed: number }) {
   const rules = Object.values(model.access).flatMap((a) => Object.values(a.rulesets)).reduce((n, s) => n + s.rules.length, 0)
   const share = (a: number | null, b: number | null) => (a != null && b ? (100 * a) / b : null)
   const memory = stats && share(stats.memory_used, stats.memory_total)
@@ -32,9 +33,10 @@ export function OverviewPage({ model, stats, router, error }: { model: Model; st
         </>}
       </div>
       <StatusLine />
+      <Problems router={router} />
       {stats && <TrafficCard model={model} stats={stats} router={router} />}
       <div className="grid gap-6 xl:grid-cols-2">
-        <Attention model={model} />
+        <Attention model={model} changed={changed} />
         {bgp.length > 0 && stats && Object.keys(stats.bgp_up).length > 0 ? (
           <Section title="BGP neighbours" icon={<Route />}>
             <div className="divide-y">{bgp.map((n) => <div key={n.address} className="flex items-center justify-between gap-4 py-2 text-sm"><span>{n.description || n.address} <Mono className="text-muted-foreground">{n.description && n.address}</Mono></span><BgpState address={n.address} stats={stats} /></div>)}</div>
@@ -42,6 +44,21 @@ export function OverviewPage({ model, stats, router, error }: { model: Model; st
         ) : <Zones model={model} />}
       </div>
     </div>
+  )
+}
+
+/** What went wrong in the last day */
+function Problems({ router }: { router: string }) {
+  const { events } = useEvents(router, "1")
+  if (!events) return null
+  const bad = events.events.filter((e) => e.bad)
+  const blocked = events.hours.reduce((n, h) => n + h.inside, 0)
+  if (!bad.length && !blocked) return null
+  return (
+    <Section title="Problems in the last 24 hours" icon={<AlertTriangle />} action={<a href="#events" className="text-sm text-primary hover:underline">All events</a>}>
+      <ul className="divide-y">{bad.slice(0, 5).map((e) => <EventLine key={e.text} event={e} />)}</ul>
+      <p className="mt-2 text-sm text-muted-foreground">{bad.length > 5 && `And ${bad.length - 5} more. `}{blocked > 0 && `${blocked.toLocaleString()} packets from ${events.internet ? "your own devices" : "devices"} were blocked.`}</p>
+    </Section>
   )
 }
 
@@ -173,12 +190,33 @@ function notes(model: Model) {
       if (idle.length) out.push({ text: <>Rule {idle.join(", ")} of <Mono>{set.name}</Mono>{v} never applies: earlier rules already decide.</>, href: "#rules" })
     }
   }
+  for (const f of model.lost_forwards) out.push({ text: <>Port forwarding rule {f.number} to {f.target} has no effect: the firewall blocks it ({f.decided_by}).</>, href: "#nat" })
+  if (model.unused_groups.length) out.push({ text: <>Nothing uses {model.unused_groups.length === 1 ? "group" : "the groups"} <Mono>{model.unused_groups.join(", ")}</Mono>.</>, href: "#rules" })
   for (const g of model.groups.filter((g) => !g.members.length && g.note.startsWith("empty"))) out.push({ text: <>Group <Mono>{g.name}</Mono> is empty.</>, href: "#rules" })
   return out
 }
 
-function Attention({ model }: { model: Model }) {
-  const found = notes(model)
+const DAY = 86400
+
+/** What nobody has needed for a while. The counters start again with every change of the firewall and every restart */
+function idle(model: Model, status: Status, changed: number) {
+  const out: { text: ReactNode; href: string }[] = []
+  const now = Date.now() / 1000, up = status.uptime ?? 0
+  const counted = Math.floor(Math.min(now - changed, up) / DAY)
+  const quiet = (status.rules ?? []).filter((r) => {
+    const set = model.access[r.family]?.rulesets[r.ruleset]
+    return !r.packets && set?.used && set.rules.some((x) => x.number === r.rule && !x.disabled)
+  })
+  if (counted >= 7 && quiet.length) out.push({ text: <>No packet in {counted} days for {quiet.slice(0, 6).map((r, i) => <span key={i}>{i > 0 && ", "}rule {r.rule} of <Mono>{r.ruleset}</Mono>{r.family === "ipv6" && " (IPv6)"}</span>)}{quiet.length > 6 && ` and ${quiet.length - 6} more`}.</>, href: "#rules" })
+  const names = (status.wireguard ?? []).filter((w) => w.handshake ? now - w.handshake > 30 * DAY : up > 30 * DAY)
+    .map((w) => model.wireguard.flatMap((x) => x.peers).find((p) => p.public_key === w.public_key && !p.disabled)).filter((p) => !!p).map((p) => p.description || p.name)
+  if (names.length) out.push({ text: `Not connected in the last 30 days: WireGuard peer ${names.join(", ")}.`, href: "#vpn" })
+  return out
+}
+
+function Attention({ model, changed }: { model: Model; changed: number }) {
+  const status = useStatus()
+  const found = [...notes(model), ...(status && !old(status) ? idle(model, status, changed) : [])]
   return (
     <Section title="Worth a look" icon={<AlertTriangle />}>
       {!found.length ? <Nothing>Nothing unusual found in the config.</Nothing> :

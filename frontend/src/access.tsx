@@ -8,7 +8,7 @@ import { Choice, Entries, PacketLine, Section } from "./parts"
 import { Badge } from "./ui/badge"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet"
 
-const KINDS: Record<Kind, { word: string; text: string; style: string }> = {
+export const KINDS: Record<Kind, { word: string; text: string; style: string }> = {
   all: { word: "all", text: "Everything is allowed", style: "bg-good/15 text-good border-good/30" },
   except: { word: "all but", text: "Everything is allowed except what is listed", style: "bg-good/8 text-good border-good/30 border-dashed" },
   some: { word: "some", text: "Only what is listed is allowed", style: "bg-some/12 text-some border-some/30" },
@@ -74,12 +74,20 @@ export function AccessPage({ model }: { model: Model }) {
         </table>
       </div>
       <Legend model={model} cells={data.cells} />
-      <Sheet open={!!open} onOpenChange={(x) => !x && setOpen(null)}>
-        <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
-          {open && <Detail cell={open} data={data} model={model} title={title} family={family} />}
-        </SheetContent>
-      </Sheet>
+      <CellSheet cell={open} model={model} family={family} close={() => setOpen(null)} />
     </Section>
+  )
+}
+
+/** The rules behind a cell, from the side */
+export function CellSheet({ cell, model, family, close }: { cell: Cell | null; model: Model; family: Family; close: () => void }) {
+  const title = (name: string) => zoneTitle(model.zones.find((z) => z.name === name), name)
+  return (
+    <Sheet open={!!cell} onOpenChange={(x) => !x && close()}>
+      <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
+        {cell && <Detail cell={cell} data={model.access[family]} model={model} title={title} family={family} />}
+      </SheetContent>
+    </Sheet>
   )
 }
 

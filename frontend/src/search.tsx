@@ -2,7 +2,7 @@
 import * as Dialog from "@radix-ui/react-dialog"
 import { Search } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
-import type { Model } from "./data"
+import { type Model, number, same } from "./data"
 
 const PLACES: [string, string][] = [
   ["firewall group", "rules"], ["firewall zone", "access"], ["firewall ipv4", "rules"], ["firewall ipv6", "rules"], ["nat", "nat"],
@@ -12,19 +12,13 @@ const PLACES: [string, string][] = [
 ]
 const MOST = 100
 
-const number = (text: string) => {
-  const parts = text.split(".").map(Number)
-  return parts.length === 4 && parts.every((p) => Number.isInteger(p) && p >= 0 && p < 256) ? parts.reduce((n, p) => n * 256 + p, 0) : null
-}
-
 /** Does a network or range in the line contain this IPv4 address? */
 function contains(line: string, address: number) {
   for (const m of line.matchAll(/(\d+\.\d+\.\d+\.\d+)(?:\/(\d+)|-(\d+\.\d+\.\d+\.\d+))/g)) {
     const first = number(m[1])
     if (first === null) continue
     if (m[3]) { const last = number(m[3]); if (last !== null && first <= address && address <= last) return true; continue }
-    const size = 2 ** (32 - Number(m[2]))
-    if (size < 2 ** 32 && Math.floor(first / size) === Math.floor(address / size)) return true
+    if (Number(m[2]) && same(first, address, Number(m[2]))) return true
   }
   return false
 }
