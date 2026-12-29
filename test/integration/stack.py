@@ -94,7 +94,7 @@ class Stack:
         return ask(f'{PROMETHEUS_URL}/api/v1/query', query=query)
 
     @staticmethod
-    def loki(query='{job="vyos"}', hours=26):
+    def loki(query='{job="vyos"}', hours=48):
         """[(router, kind, time in nanoseconds, text)] by time"""
         now = time.time_ns()
         found = ask(f'{LOKI_URL}/loki/api/v1/query_range', query=query, limit=5000, start=now - hours * 3600 * 10**9, end=now + 10**9)

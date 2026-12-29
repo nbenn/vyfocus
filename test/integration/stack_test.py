@@ -45,14 +45,19 @@ class WithStack(unittest.TestCase):
     def in_loki(self, name):
         return [e[1:] for e in self.stack.loki(f'{{host="{name}"}}')]
 
+    def arrive(self, name, expected):
+        end = time.time() + 30
+        while len(self.in_loki(name)) < len(expected) and time.time() < end:
+            time.sleep(1)
+        self.assertCountEqual(self.in_loki(name), expected)
+
     def test_events_in_loki(self):
         now = int(time.time())
         answer = router(build(HOME), now, hours=3)
         self.assertEqual(self.once('one', answer, now), [])
         expected = self.sent(answer, now - 86400, now - cli.LATE)
         self.assertGreater(len(expected), 100)
-        wait(lambda: len(self.in_loki('one')) >= len(expected), 'the events')
-        self.assertCountEqual(self.in_loki('one'), expected)
+        self.arrive('one', expected)
         self.assertEqual(self.once('one', answer, now), [])
         self.assertCountEqual(self.in_loki('one'), expected)
 
@@ -70,8 +75,7 @@ class WithStack(unittest.TestCase):
         # It is ready before it takes events
         wait(lambda: not self.once('two', answer, now), 'Loki to take the events')
         expected = self.sent(answer, now - 7200 - 86400, now - cli.LATE)
-        wait(lambda: len(self.in_loki('two')) >= len(expected), 'the events')
-        self.assertCountEqual(self.in_loki('two'), expected)
+        self.arrive('two', expected)
 
     def test_numbers_in_prometheus(self):
         now = int(time.time())
