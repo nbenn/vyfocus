@@ -1,0 +1,73 @@
+# Boots a real VyOS and checks vyfocus against it, see test/integration
+name: Integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'VyOS nightly, such as 2026.12.24-0014-rolling. Empty: the newest'
+        default: ''
+  schedule:
+    - cron: '20 4 * * 1'
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['vyfocus/**', 'deploy/*.sh', 'examples/**', 'test/integration/**', '.github/workflows/integration.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  vyos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        lab: [home, no-zones]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: QEMU, and access to KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86
+
+      - name: Get VyOS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          version="${VERSION:-$(gh release view --repo vyos/vyos-nightly-build --json tagName --jq .tagName)}"
+          echo "VyOS $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release download "$version" --repo vyos/vyos-nightly-build --pattern '*-generic-amd64.iso' --output vyos.iso
+
+      - name: Build vyfocus
+        run: |
+          python3 -m pip install -q '.[test]' pexpect
+          bash scripts/build.sh
+
+      - name: Run the tests
+        run: |
+          set -o pipefail
+          python3 -m test.integration.run vyos.iso ${{ matrix.lab }} 2>&1 | tee result.txt
+
+      - name: Show the result
+        if: always()
+        run: |
+          { echo "### ${{ matrix.lab }}"; echo '```'; tail -c 60000 result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-${{ matrix.lab }}
+          path: integration-${{ matrix.lab }}

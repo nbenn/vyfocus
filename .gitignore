@@ -9,3 +9,5 @@ dist/
 .coverage
 vyfocus/web/
 build/
+integration-*/
+*.iso

@@ -169,6 +169,8 @@ claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --heade
 python3 -m unittest discover -s test -t .
 ```
 
+These tests use invented answers of a router. The workflow [Integration](.github/workflows/integration.yml) boots the newest nightly image of VyOS in a virtual machine instead, loads the example configs, and lets invented devices try about a thousand connections, to compare what the firewall does with what vyfocus says. It also checks the scripts in `deploy/`, the status and the events. It runs every week and after changes, and keeps every answer of VyOS as an artifact. With Linux, KVM and QEMU it also runs on your computer: `python3 -m test.integration.run vyos.iso home`.
+
 The core uses only the Python standard library; the server needs `pip install -e '.[test]'`. The web page is in `frontend/`. To work on it, start a Prometheus with invented numbers and the server, and then Vite:
 
 ```bash
