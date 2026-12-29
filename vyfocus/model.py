@@ -4,7 +4,7 @@ import ipaddress
 from . import __version__
 from . import packets as p
 from .config import set_lines
-from .firewall import FAMILIES, Firewall, _known, interfaces, sorted_rules
+from .firewall import FAMILIES, NO_ZONE, Firewall, _known, interfaces, sorted_rules
 from .rules import PROTOCOL_NAMES, Unclear, group_kind, match, members, negated
 
 
@@ -226,7 +226,7 @@ def access_table(firewall, names, family):
     for a, b in firewall.pairs():
         access = firewall.access(a, b, family)
         reached = {}
-        for name, number in access.reached:
+        for name, number in sorted(access.reached):
             reached.setdefault(name, []).append(number)
         unclear = {n[1:] for o in access.outcomes for n, _ in o.box.conditions if n[0] == '?'}
         unclear |= {f'rule set {o.ruleset}, {"default action" if o.rule == "default" else "rule " + o.rule}: '
@@ -409,18 +409,26 @@ def firewall_rest(reader, firewall):
 
 
 def zones_section(firewall, tree):
-    """In the order of the config, but the internet, the router and interfaces without a zone last"""
+    """In the order of the config, but the internet, the router and interfaces without a zone last.
+    Without zones: the interfaces, see firewall.split"""
     outside = {i for r in tree.get('nat', {}).get('source', {}).get('rule', {}).values()
                if 'masquerade' in r.get('translation', {}).get('address', {})
                for i in r.get('outbound-interface', {}).get('name', {})}
     out = []
     for z in firewall.zones:
         node = firewall.tree.get('zone', {}).get(z.name, {}) if z.real else {}
+        described = ', '.join(node.get('description', {}))
+        if not z.real and len(z.interfaces) == 1:
+            described = next((', '.join(i['node'].get('description', {})) for i in interfaces(tree)
+                              if i['name'] == z.interfaces[0]), '')
+        elif z.label and not z.name.startswith(z.interfaces[0] + ', '):  # named after an interface group
+            described = ', '.join(z.interfaces)
+        inside = outside & set(z.interfaces)
         out.append({'name': z.name, 'interfaces': z.interfaces, 'local': z.local, 'real': z.real,
-                    'internet': bool(outside & set(z.interfaces)) and z.real,
-                    'description': ', '.join(node.get('description', {})),
+                    'internet': z.name != NO_ZONE and bool(inside) and (z.real or len(inside) == len(z.interfaces)),
+                    'description': described,
                     'default': ', '.join(node.get('default-action', {})) or ('drop' if z.real else '')})
-    return sorted(out, key=lambda z: (z['local'] or not z['real'], not z['local'], z['internet']))
+    return sorted(out, key=lambda z: (z['local'] or z['name'] == NO_ZONE, not z['local'], z['internet']))
 
 
 def build(tree):
@@ -433,7 +441,7 @@ def build(tree):
         'timezone': reader.one('system', 'time-zone'),
         'zones': zones_section(firewall, tree),
         'state_policy': {s: ', '.join(policy.get(s, {}).get('action', {})) for s in ('established', 'related', 'invalid')},
-        'access': {f: access_table(firewall, names, f) for f in FAMILIES} if firewall.zones else None,
+        'access': {f: access_table(firewall, names, f) for f in FAMILIES},
         'groups': groups_section(firewall, names),
         'networks': networks_section(reader, firewall, dhcp),
         'dhcp': dhcp, 'nat': nat_section(reader, firewall.groups, names), 'dns': dns_section(reader, names),

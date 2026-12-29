@@ -8,6 +8,7 @@ What can't be decided from the config (is this address in a domain group, is it
 currently night) is a condition: a name plus yes or no. Splitting on conditions
 like on any other field keeps the results exact.
 """
+import functools
 import ipaddress
 from typing import NamedTuple
 
@@ -33,6 +34,7 @@ def union(*sets):
     return tuple(out)
 
 
+@functools.lru_cache(100_000)
 def intersect(a, b):
     out, i, j = [], 0, 0
     while i < len(a) and j < len(b):
@@ -46,6 +48,7 @@ def intersect(a, b):
     return tuple(out)
 
 
+@functools.lru_cache(100_000)
 def subtract(a, b):
     out = []
     for first, last in a:
@@ -130,10 +133,10 @@ def common(boxes, others):
 
 def simplify(boxes, family):
     """The same packets in fewer and larger boxes, which may overlap: easier to read"""
-    boxes = _joined(boxes)
+    boxes = joined(boxes)
     if len(boxes) > 60:
         return boxes  # would take too long
-    boxes = _joined([_widen(b, boxes, family) for b in boxes])
+    boxes = joined([_widen(b, boxes, family) for b in boxes])
     out = []
     for i, box in enumerate(boxes):
         if minus([box], out + boxes[i + 1:]):
@@ -155,7 +158,7 @@ def _widen(box, boxes, family):
     return box
 
 
-def _joined(boxes):
+def joined(boxes):
     """Joins boxes that differ in one field"""
     boxes = list(dict.fromkeys(boxes))
     joined = True

@@ -3,13 +3,13 @@ import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick
 import { type ReactNode, useEffect, useState } from "react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { zoneTitle } from "./access"
-import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic } from "./data"
+import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic, zoned } from "./data"
 import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
 import { Choice, Mono, Nothing, Section } from "./parts"
 
 export function OverviewPage({ model, stats, router, error }: { model: Model; stats: Stats | null; router: string; error: string }) {
-  const rules = model.access ? Object.values(model.access).flatMap((a) => Object.values(a.rulesets)).reduce((n, s) => n + s.rules.length, 0) : 0
+  const rules = Object.values(model.access).flatMap((a) => Object.values(a.rulesets)).reduce((n, s) => n + s.rules.length, 0)
   const share = (a: number | null, b: number | null) => (a != null && b ? (100 * a) / b : null)
   const memory = stats && share(stats.memory_used, stats.memory_total)
   const bgp = model.routing.bgp?.neighbors ?? []
@@ -23,7 +23,8 @@ export function OverviewPage({ model, stats, router, error }: { model: Model; st
           <Tile icon={<MemoryStick />} label="Memory" value={memory == null ? "–" : `${Math.round(memory)} %`} share={memory} text={`${bytes(stats.memory_used)} of ${bytes(stats.memory_total)}`} />
           <Tile icon={<Waypoints />} label="Connections" value={stats.connections?.toLocaleString() ?? "–"} share={share(stats.connections, stats.connections_max)} text={stats.connections_max ? `of ${stats.connections_max.toLocaleString()}` : ""} />
         </> : <>
-          <Tile icon={<Network />} label="Zones" value={model.zones.filter((z) => z.real).length} href="#access" />
+          {zoned(model) ? <Tile icon={<Network />} label="Zones" value={model.zones.filter((z) => z.real).length} href="#access" />
+            : <Tile icon={<Network />} label="Networks" value={model.networks.filter((n) => n.filtered).length} href="#networks" />}
           <Tile icon={<ShieldCheck />} label="Firewall rules" value={rules} href="#rules" />
           <Tile icon={<Server />} label="Fixed addresses" value={model.dhcp.flatMap((d) => d.subnets).reduce((n, s) => n + s.hosts.length, 0)} href="#dhcp" />
           <Tile icon={<KeyRound />} label="WireGuard peers" value={model.wireguard.reduce((n, w) => n + w.peers.length, 0)} href="#vpn" />
@@ -115,9 +116,8 @@ function TrafficCard({ model, stats, router }: { model: Model; stats: Stats; rou
 
 function Zones({ model }: { model: Model }) {
   return (
-    <Section title="Zones" icon={<ShieldCheck />}>
-      {!model.zones.length ? <Nothing>This config has no firewall zones.</Nothing> :
-        <div className="divide-y">{model.zones.map((z) => <a key={z.name} href="#access" className="flex justify-between gap-4 py-2 text-sm hover:text-primary"><span className="font-medium">{zoneTitle(z, z.name)}</span><Mono className="text-right text-muted-foreground">{z.interfaces.join(", ")}</Mono></a>)}</div>}
+    <Section title={zoned(model) ? "Zones" : "Interfaces"} icon={<ShieldCheck />}>
+      <div className="divide-y">{model.zones.map((z) => <a key={z.name} href="#access" className="flex justify-between gap-4 py-2 text-sm hover:text-primary"><span className="font-medium">{zoneTitle(z, z.name)}</span><Mono className="text-right text-muted-foreground">{z.real || z.name === "(no zone)" ? z.interfaces.join(", ") : z.description}</Mono></a>)}</div>
     </Section>
   )
 }
@@ -126,17 +126,20 @@ function Zones({ model }: { model: Model }) {
 function notes(model: Model) {
   const out: { text: ReactNode; href: string }[] = []
   const free = model.networks.filter((n) => n.filtered && !n.zone).map((n) => n.interface)
-  if (model.zones.length && free.length) out.push({ text: <>In no zone: <Mono>{free.join(", ")}</Mono>. Every zone may send there unfiltered.</>, href: "#access" })
-  if (model.zones.length && !model.zones.some((z) => z.local && z.real)) out.push({ text: "There is no local zone, so the zones don't protect the router itself.", href: "#access" })
+  if (zoned(model) && free.length) out.push({ text: <>In no zone: <Mono>{free.join(", ")}</Mono>. Every zone may send there unfiltered.</>, href: "#access" })
+  if (zoned(model) && !model.zones.some((z) => z.local && z.real)) out.push({ text: "There is no local zone, so the zones don't protect the router itself.", href: "#access" })
   for (const family of ["ipv4", "ipv6"] as Family[]) {
-    const access = model.access?.[family]
-    if (!access) continue
+    const access = model.access[family]
     const v = family === "ipv4" ? "" : " (IPv6)"
+    if (!zoned(model)) {
+      const missing = [["forward", "between the networks"], ["input", "to the router itself"]].filter(([chain]) => !(`${chain} filter` in access.rulesets)).map((x) => x[1])
+      if (missing.length) out.push({ text: `Nothing filters traffic ${missing.join(" or ")}${v}.`, href: "#access" })
+    }
     const count = (test: (c: Cell) => boolean) => access.cells.filter(test).length
     const unclear = count((c) => c.kind === "unclear"), lost = count((c) => c.replies_blocked.length > 0), cautions = count((c) => c.cautions.length > 0)
-    if (unclear) out.push({ text: `${unclear} pairs of zones are unclear${v}: the config has something there that vyfocus does not interpret.`, href: "#access" })
-    if (cautions) out.push({ text: `${cautions} pairs of zones have a caution${v}.`, href: "#access" })
-    if (lost) out.push({ text: `${lost} pairs of zones lose the replies to allowed connections${v}.`, href: "#access" })
+    if (unclear) out.push({ text: `${unclear} pairs of ${zoned(model) ? "zones" : "interfaces"} are unclear${v}: the config has something there that vyfocus does not interpret.`, href: "#access" })
+    if (cautions) out.push({ text: `${cautions} pairs of ${zoned(model) ? "zones" : "interfaces"} have a caution${v}.`, href: "#access" })
+    if (lost) out.push({ text: `${lost} pairs of ${zoned(model) ? "zones" : "interfaces"} lose the replies to allowed connections${v}.`, href: "#access" })
     for (const set of Object.values(access.rulesets)) {
       if (!set.used) { out.push({ text: <>Rule set <Mono>{set.name}</Mono>{v} is not used.</>, href: "#rules" }); continue }
       const reached = new Set(access.cells.flatMap((c) => c.reached[set.name] ?? []))

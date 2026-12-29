@@ -1,7 +1,7 @@
 /** All pages except the access table and the overview */
 import { ArrowRight, ArrowRightLeft, Boxes, Clock, Globe, KeyRound, ListTree, Network as NetworkIcon, Route, Server, Tags } from "lucide-react"
 import { RuleSetView } from "./access"
-import { bits, duration, type Family, type Model, type Nat, type Stats } from "./data"
+import { bits, duration, type Family, type Model, type Nat, type Stats, zoned } from "./data"
 import { Address, DataTable, Entries, List, Mono, Nothing, Off, Section } from "./parts"
 import { Badge } from "./ui/badge"
 
@@ -14,7 +14,7 @@ export function NetworksPage({ model, stats }: Props) {
         columns={[
           { title: "Interface", cell: (n) => <><Mono className="font-semibold">{n.interface}</Mono><Off when={n.disabled} />{n.vlan && <div className="text-xs text-muted-foreground">VLAN {n.vlan}</div>}</> },
           { title: "Description", cell: (n) => n.description || "–" },
-          { title: "Zone", cell: (n) => n.zone ? <Badge variant="secondary">{n.zone}</Badge> : n.filtered && model.zones.length ? <Badge variant="outline" className="text-warning">no zone</Badge> : "–" },
+          { title: "Zone", cell: (n) => n.zone ? <Badge variant="secondary">{n.zone}</Badge> : n.filtered && zoned(model) ? <Badge variant="outline" className="text-warning">no zone</Badge> : "–" },
           { title: "Addresses", cell: (n) => <List items={n.addresses.map((a) => <Mono>{a}</Mono>)} /> },
           { title: "DHCP range", cell: (n) => <List items={n.dhcp.map((a) => <Mono>{a}</Mono>)} /> },
           { title: "DNS server handed out", cell: (n) => <List items={n.dns.map((a) => <Mono>{a}</Mono>)} /> },
@@ -152,9 +152,9 @@ export function RulesPage({ model }: Props) {
           { title: "Members", cell: (g) => g.members.length ? <List items={g.members.map((m) => <Address item={m} />)} /> : <span className="text-warning">{g.note}</span> },
           { title: "Description", cell: (g) => <>{g.description || "–"}{g.includes.length > 0 && <div className="text-xs text-muted-foreground">includes {g.includes.join(", ")}</div>}</> }]} />
       </Section>
-      {model.access && (["ipv4", "ipv6"] as Family[]).map((f) => (
+      {(["ipv4", "ipv6"] as Family[]).map((f) => (
         <Section key={f} title={`${f === "ipv4" ? "IPv4" : "IPv6"} rule sets`} icon={<ListTree />}>
-          <div className="space-y-8">{Object.values(model.access![f].rulesets).map((s) => <RuleSetView key={s.name} set={s} />)}</div>
+          <div className="space-y-8">{!Object.keys(model.access[f].rulesets).length && <Nothing>No rules.</Nothing>}{Object.values(model.access[f].rulesets).map((s) => <RuleSetView key={s.name} set={s} />)}</div>
         </Section>
       ))}
     </div>

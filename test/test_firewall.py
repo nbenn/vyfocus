@@ -319,6 +319,91 @@ class Matches(unittest.TestCase):
         self.assertEqual(kind(lan_dmz('10 action drop', '10 brand-new-option x'), 'lan', 'dmz'), 'none')
 
 
+PORTS = """
+interfaces ethernet eth0 address 203.0.113.2/24
+interfaces ethernet eth1 address 192.0.2.1/24
+interfaces ethernet eth2 address 198.51.100.1/24
+interfaces ethernet eth3 address 198.51.100.129/28
+"""
+FORWARD = 'firewall ipv4 forward filter'
+
+
+def named(*texts):
+    return [z.name for z in Firewall(config(*texts)).zones]
+
+
+class WithoutZones(unittest.TestCase):
+    """Interfaces that the rules treat alike take the place of a zone"""
+
+    def test_no_firewall_at_all(self):
+        cfg = config(PORTS)
+        self.assertEqual(named(PORTS), ['eth0, eth1 and 2 more', ROUTER])
+        self.assertEqual({Firewall(cfg).access(a, b, 'ipv6').kind for a, b in Firewall(cfg).pairs()}, {'all'})
+
+    def test_interfaces_that_rules_tell_apart(self):
+        rule = f'{FORWARD} rule 10 action accept\n{FORWARD} rule 10 '
+        self.assertEqual(named(PORTS, rule + 'inbound-interface name eth0'), ['eth0', 'eth1, eth2, eth3', ROUTER])
+        self.assertEqual(named(PORTS, rule + 'outbound-interface name !eth0'), ['eth0', 'eth1, eth2, eth3', ROUTER])
+        group = 'firewall group interface-group {} interface {}'.format
+        self.assertEqual(named(PORTS, rule + 'inbound-interface group IN', group('IN', 'eth1'), group('IN', 'eth2')),
+                         ['eth0, eth3', 'IN', ROUTER])
+        self.assertEqual(named(PORTS, rule + 'inbound-interface name eth0', f'{FORWARD} rule 10 disable'),
+                         ['eth0, eth1 and 2 more', ROUTER])
+        # Only the rule knows this one, and a port of a bridge never shows up in the firewall
+        self.assertEqual(named(PORTS, rule + 'inbound-interface name l2tp*'),
+                         ['eth0, eth1 and 2 more', 'l2tp*', ROUTER])
+        self.assertEqual(named('interfaces ethernet eth1 mtu 1500', 'interfaces bridge br0 member interface eth1',
+                               'interfaces bridge br0 address 192.0.2.1/24', rule + 'inbound-interface name eth1'),
+                         ['br0', ROUTER])
+
+    def test_verdicts(self):
+        cfg = config(PORTS, f'{FORWARD} default-action drop', f'{FORWARD} rule 10 action accept',
+                     f'{FORWARD} rule 10 inbound-interface name eth1', f'{FORWARD} rule 20 action accept',
+                     f'{FORWARD} rule 20 outbound-interface name eth2', f'{FORWARD} rule 20 protocol tcp',
+                     f'{FORWARD} rule 20 destination port 443')
+        self.assertEqual(kind(cfg, 'eth1', 'eth2'), 'all')
+        self.assertEqual(kind(cfg, 'eth0, eth3', 'eth1'), 'none')
+        self.assertEqual(kind(cfg, 'eth0, eth3', 'eth2'), 'some')
+        self.assertEqual(ask(cfg, 'eth0, eth3', 'eth2', dport=443), 'accept')
+        self.assertEqual(ask(cfg, 'eth0, eth3', 'eth2', dport=80), 'drop')
+        # input and output are chains of their own
+        self.assertEqual(kind(cfg, 'eth1', ROUTER), 'all')
+        self.assertEqual(kind(cfg, ROUTER, 'eth1'), 'all')
+
+    def test_accept_from_some_is_not_all_except(self):
+        cfg = config(PORTS, f'{FORWARD} default-action drop', f'{FORWARD} rule 10 action accept',
+                     f'{FORWARD} rule 10 source address 192.0.2.0/24')
+        self.assertEqual(kind(cfg, 'eth0, eth1 and 2 more', 'eth0, eth1 and 2 more'), 'some')
+
+    def test_return_from_the_base_chain_accepts(self):
+        cfg = config(PORTS, f'{FORWARD} default-action drop', f'{FORWARD} rule 10 action return')
+        self.assertEqual(kind(cfg, 'eth0, eth1 and 2 more', 'eth0, eth1 and 2 more'), 'all')
+
+    def test_replies(self):
+        rule = f"""{FORWARD} default-action drop
+            {FORWARD} rule 10 action accept
+            {FORWARD} rule 10 inbound-interface name eth1"""
+        back = f'{FORWARD} rule 5 action accept\n{FORWARD} rule 5 state established'
+        for texts, lost in (((rule,), True), ((rule, back), False)):
+            fw = Firewall(config(PORTS, *texts))
+            access = fw.access(fw.zone('eth1'), fw.zone('eth0, eth2, eth3'), 'ipv4')
+            self.assertEqual(bool(fw.replies(access)), lost)
+
+    def test_vrf(self):
+        # nftables-zone.j2: packets come in through the VRF, but leave through the interface
+        base = (PORTS, 'interfaces ethernet eth3 vrf MGMT', 'vrf name MGMT table 100', f'{FORWARD} default-action drop',
+                f'{FORWARD} rule 5 action accept', f'{FORWARD} rule 5 state established',
+                f'{FORWARD} rule 10 action accept')
+        cfg = config(*base, f'{FORWARD} rule 10 inbound-interface name MGMT')
+        fw = Firewall(cfg)
+        self.assertEqual([z.name for z in fw.zones], ['eth0, eth1, eth2', 'eth3', ROUTER])
+        self.assertEqual(kind(cfg, 'eth3', 'eth0, eth1, eth2'), 'all')
+        self.assertEqual(kind(cfg, 'eth0, eth1, eth2', 'eth3'), 'none')
+        self.assertFalse(fw.replies(fw.access(fw.zone('eth3'), fw.zone('eth0, eth1, eth2'), 'ipv4')))
+        cfg = config(*base, f'{FORWARD} rule 10 outbound-interface name eth3')
+        self.assertEqual(kind(cfg, 'eth0, eth1, eth2', 'eth3'), 'all')
+
+
 class AgainstSimpleInterpreter(unittest.TestCase):
     """Random rule sets, decided once with sets of packets and once packet by packet"""
     ADDRESSES = ['192.0.2.0/29', '192.0.2.4', '!192.0.2.4', '192.0.2.3-192.0.2.12', '!192.0.2.8/29']
@@ -405,6 +490,41 @@ class AgainstSimpleInterpreter(unittest.TestCase):
                 got = [o.verdict for o in outcomes if p.box_intersect(o.box, point)]
                 self.assertEqual(got, [want], (run, pkt, sets))
                 self.assertEqual(bool(p.common(shown, [point])), want == 'accept', (run, pkt, sets))
+
+    def test_random_without_zones(self):
+        r = random.Random(2)
+        for run in range(100):
+            sets = {name: {'rule': {str(n): self.random_rule(r, target) for n in r.sample(range(1, 200), 6)}}
+                    for name, target in (('A', 'B'), ('B', None))}
+            base = {k: dict(v) for k, v in sets['A']['rule'].items()}
+            ways = [(i, o) for i in ('eth0', 'eth1', 'eth2') for o in ('eth0', 'eth1', 'eth2')]
+            for rule in base.values():
+                for field in ('inbound', 'outbound'):
+                    if r.random() < .4:
+                        rule[f'{field}-interface'] = {'name': {r.choice(['eth0', '!eth0', 'eth1', 'eth*']): {}}}
+            default = r.choice(['accept', 'drop', None])
+            cfg = config(PORTS)
+            cfg['firewall'] = {'ipv4': {'name': {'B': sets['B']}, 'forward': {'filter': {
+                'rule': base, **({'default-action': {default: {}}} if default else {})}}}}
+            fw = Firewall(cfg)
+            zone = {i: z for z in fw.zones for i in z.interfaces}
+
+            def meant(node, name):
+                text = next(iter(node['name']))
+                hit = name.startswith('eth') if text == 'eth*' else text.lstrip('!') == name
+                return hit != text.startswith('!')
+            for way in r.sample(ways, 4):
+                own = {n: {k: v for k, v in x.items() if not k.endswith('-interface')} for n, x in base.items()
+                       if all(meant(x[f], i) for f, i in zip(('inbound-interface', 'outbound-interface'), way) if f in x)}
+                simple = {'A': {'rule': own, 'default-action': {default or 'accept': {}}}, 'B': sets['B']}
+                outcomes = fw.access(zone[way[0]], zone[way[1]], 'ipv4').outcomes
+                for _ in range(15):
+                    pkt = {'proto': r.choice(['tcp', 'udp', 'icmp']), 'src': f'192.0.2.{r.randrange(16)}',
+                           'dport': r.choice([79, 80, 81, 443, 5000])}
+                    want = self.interpret(simple, 'A', pkt) or 'accept'
+                    point = p.Box(**{**packet(**pkt), 'inbound': frozenset({way[0]}), 'outbound': frozenset({way[1]})})
+                    got = [o.verdict for o in outcomes if p.box_intersect(o.box, point)]
+                    self.assertEqual(got, [want], (run, way, pkt, cfg['firewall']))
 
 
 if __name__ == '__main__':

@@ -45,7 +45,7 @@ export type Hop = Item & { distance: string; disabled: boolean }
 export type Model = {
   vyfocus: string; host: string; domain: string; timezone: string; zones: Zone[]
   state_policy: Record<"established" | "related" | "invalid", string>
-  access: Record<Family, Access> | null
+  access: Record<Family, Access>
   groups: { kind: string; name: string; description: string; members: Item[]; includes: string[]; note: string }[]
   networks: Network[]; dhcp: Dhcp[]; nat: Nat[]
   dns: {
@@ -100,6 +100,9 @@ export async function get<T>(path: string): Promise<T> {
   }
   return answer.json()
 }
+
+/** Without zones in the config, `zones` has groups of interfaces and the router */
+export const zoned = (model: Model) => model.zones.some((z) => z.real)
 
 /** A report file has its data inside; the web page asks the server */
 export function embedded(): Model | null {

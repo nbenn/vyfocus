@@ -3,6 +3,7 @@ import unittest
 
 from test.helpers import ZONES, config, rules
 from vyfocus.config import load_file, set_lines
+from vyfocus.firewall import ROUTER
 from vyfocus.model import build
 
 HOME = load_file('examples/home.set')
@@ -77,8 +78,27 @@ class Rest(unittest.TestCase):
 
 
 class NoZones(unittest.TestCase):
-    def test_without_zones_there_is_no_access_table(self):
-        self.assertIsNone(build(config('interfaces ethernet eth0 address dhcp'))['access'])
+    def test_empty(self):
+        self.assertEqual([z['name'] for z in build({})['zones']], [ROUTER])
+
+    def test_rules_and_interfaces_are_shown(self):
+        model = build(config('interfaces ethernet eth0 address dhcp', 'interfaces ethernet eth0 description Uplink',
+                             'interfaces ethernet eth1 address 192.0.2.1/24',
+                             'nat source rule 10 outbound-interface name eth0',
+                             'nat source rule 10 translation address masquerade',
+                             'firewall ipv4 forward filter rule 10 action drop',
+                             'firewall ipv4 forward filter rule 10 inbound-interface name eth0',
+                             'firewall ipv4 name UNUSED rule 5 action drop'))
+        self.assertEqual([(z['name'], z['description'], z['internet'], z['real']) for z in model['zones']],
+                         [('eth1', '', False, False), ('eth0', 'Uplink', True, False), (ROUTER, '', False, False)])
+        rulesets = model['access']['ipv4']['rulesets']
+        self.assertEqual({n: s['used'] for n, s in rulesets.items()}, {'UNUSED': False, 'forward filter': True})
+        self.assertEqual({(c['from'], c['to']): c['kind'] for c in model['access']['ipv4']['cells']}['eth0', 'eth1'], 'none')
+        self.assertEqual({n['zone'] for n in model['networks']}, {''})
+
+    def test_row_named_after_a_group_lists_the_interfaces(self):
+        found = build(load_file('examples/no-zones.set'))['zones'][0]
+        self.assertEqual((found['name'], found['description']), ('INSIDE', 'eth1, eth2'))
 
 
 if __name__ == '__main__':

@@ -58,9 +58,9 @@ def markdown(tree):
         (n['interface'], n['description'] + (' (disabled)' if n['disabled'] else ''), n['zone'],
          ', '.join(n['addresses']), ', '.join(n['dhcp']), ', '.join(n['dns'])) for n in m['networks']])
     out += ['## Who may reach what', '']
-    if not m['access']:
-        out += ['This config has no firewall zones. Other firewall setups are not interpreted.', '']
-    for family, access in (m['access'] or {}).items():
+    if not any(z['real'] for z in m['zones']):
+        out += ['This config has no firewall zones, so this is by interface.', '']
+    for family, access in m['access'].items():
         zones = [z['name'] for z in m['zones']]
         cells = {(c['from'], c['to']): c for c in access['cells']}
         out += [f"### {'IPv4' if family == 'ipv4' else 'IPv6'}", '', 'Rows start the connection.', '']

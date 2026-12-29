@@ -1,7 +1,7 @@
 """What changes between two configs: first the effect on who may reach what, then the settings"""
 from . import packets as p
 from .config import set_lines
-from .firewall import FAMILIES, NO_ZONE, Firewall, answers
+from .firewall import FAMILIES, NO_ZONE, Firewall, answers, split
 from .model import Names, box_text, describe_box
 
 
@@ -10,10 +10,12 @@ def compare(old, new):
     before, after = Firewall(old), Firewall(new)
     names = Names(old), Names(new)
     out = {'allows': [], 'blocks': [], 'replies': [], 'unclear': [], 'zones': _zones(before, after), 'settings': []}
-    if before.zones or after.zones:
-        for family in FAMILIES:
-            for pair in dict.fromkeys(_keys(before) + _keys(after)):
-                _pair(before, after, pair, family, names, out)
+    # If one of them has no zones, both are looked at by interface
+    zones = [{_key(z): z for z in f.zones} for f in (before, after)] if before.zoned and after.zoned \
+        else split(before, after)
+    for family in FAMILIES:
+        for pair in dict.fromkeys((a, b) for side in zones for a in side for b in side):
+            _pair(before, after, zones, pair, family, names, out)
     for section in dict.fromkeys([*old, *new]):
         a, b = (set_lines({section: t[section]}) if section in t else [] for t in (old, new))
         keep = set(a) & set(b)
@@ -32,21 +34,26 @@ def _key(zone):
     return '(router)' if zone.local else zone.name
 
 
-def _keys(firewall):
-    return [(_key(a), _key(b)) for a, b in firewall.pairs()]
-
-
-def _access(firewall, pair, family):
-    zones = {_key(z): z for z in firewall.zones}
+def _access(firewall, zones, pair, family):
     if pair[0] not in zones or pair[1] not in zones:
         return None
     return firewall.access(zones[pair[0]], zones[pair[1]], family)
 
 
-def _pair(before, after, pair, family, names, out):
-    sides = _access(before, pair, family), _access(after, pair, family)
+def _outcome(firewall, side):
+    """Everything that a comparison looks at"""
+    policy = firewall.tree.get('global-options', {}).get('state-policy', {}).get('established')
+    back = None if policy else firewall.access(side.target, side.source, side.family, 'established').outcomes
+    return side.outcomes, side.cautions, policy, back
+
+
+def _pair(before, after, zones, pair, family, names, out):
+    sides = _access(before, zones[0], pair, family), _access(after, zones[1], pair, family)
+    if all(sides) and _outcome(before, sides[0]) == _outcome(after, sides[1]):
+        return
     allowed = _same_interfaces([s.allowed if s else [] for s in sides], sides)
-    title = {'from': (sides[1] or sides[0]).source.name, 'to': (sides[1] or sides[0]).target.name, 'family': family}
+    source, target = (sides[1] or sides[0]).source, (sides[1] or sides[0]).target
+    title = {'from': source.label or source.name, 'to': target.label or target.name, 'family': family}
 
     def report(kind, boxes, i):
         for box in p.simplify(boxes, family):
@@ -72,8 +79,10 @@ def _pair(before, after, pair, family, names, out):
 def _same_interfaces(boxes, sides, back=False):
     """If no rule tells the interfaces of a zone apart, their names don't matter for the comparison"""
     fields = ('outbound', 'inbound') if back else ('inbound', 'outbound')
+    def whole(zone):
+        return frozenset(zone.interfaces or ['']), frozenset(zone.inbound or ['']), frozenset({'*'})
     for field, zone in zip(fields, ('source', 'target')):
-        if all(getattr(b, field) == frozenset(getattr(s, zone).interfaces or [''])
+        if all(getattr(b, field) in whole(getattr(s, zone))
                for bs, s in zip(boxes, sides) if s for b in bs):
             boxes = [[b._replace(**{field: frozenset({'*'})}) for b in bs] for bs in boxes]
     return boxes
@@ -81,6 +90,8 @@ def _same_interfaces(boxes, sides, back=False):
 
 def _zones(before, after):
     """Interfaces that change zones, zones that come and go"""
+    if not before.zoned or not after.zoned:
+        return [] if before.zoned == after.zoned else [f"the firewall {'now' if after.zoned else 'no longer'} uses zones"]
     out = []
     zones = [{_key(z): z for z in f.zones if z.real} for f in (before, after)]
     for name in zones[1].keys() - zones[0].keys():

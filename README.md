@@ -4,7 +4,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 
 ![Table of zones](docs/access.png)
 
-- **Who may reach what**: one table of all firewall zones, for IPv4 and IPv6. It is computed from the whole path of a packet (state policy, base chains, zone rule sets, jumps), not only looked up by rule set name.
+- **Who may reach what**: one table of all firewall zones, or of the interfaces if there are no zones, for IPv4 and IPv6. It is computed from the whole path of a packet (state policy, base chains, zone rule sets, jumps), not only looked up by rule set name.
 - **The rules behind each cell**, with group members and host names filled in.
 - **Everything else in the config**: networks, NAT, DHCP, DNS, NTP, WireGuard, static routes and BGP. Settings that vyfocus doesn't know are listed as they are, never dropped.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
@@ -27,7 +27,7 @@ python3 vyfocus.pyz report config.boot -o report.html
 
 The result is one HTML file that works without a server and loads nothing from the network. `-f md` writes Markdown, `-f json` the data.
 
-A config can be the output of `show configuration json` (best, because VyOS itself does the parsing), the `config.boot` file, or `set` commands. To try it, use [examples/home.set](examples/home.set).
+A config can be the output of `show configuration json` (best, because VyOS itself does the parsing), the `config.boot` file, or `set` commands. To try it, use [examples/home.set](examples/home.set), or [examples/no-zones.set](examples/no-zones.set) for a firewall without zones.
 
 ## Compare
 
@@ -82,14 +82,15 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 
 ## What it understands
 
-- VyOS 1.5 and the 2026 Stream releases, with zones under `firewall zone`. Older syntax is not supported.
+- VyOS 1.5 and the 2026 Stream releases, with zones under `firewall zone` or rules directly in `firewall ipv4 forward filter` and its neighbours. Older syntax is not supported.
 - The results follow the nftables rules that VyOS generates, checked against its source code. They are not measured on a router.
+- Without zones, interfaces that all rules treat alike share a row. The router has its own, as with zones.
 - The table is about new connections. If the replies to an allowed connection would be blocked, the cell has a warning.
 - What depends on more than the packet (domain groups, GeoIP, time, rate limits) is shown as a condition.
 - What vyfocus does not understand in a rule makes the cell *unclear*. It never guesses.
 - NAT is listed, not computed into the table: the firewall sees the translated addresses.
 
-Ideas for later: firewalls without zones, IPsec, VRRP, and hit counters per rule, WireGuard handshakes and DHCP leases, which the exporters don't provide.
+Ideas for later: IPsec, VRRP, and hit counters per rule, WireGuard handshakes and DHCP leases, which the exporters don't provide.
 
 ## Development
 

@@ -156,7 +156,18 @@ def _interface_matches(pattern, name):
     return pattern == name
 
 
-def _interfaces(node, groups, universe):
+def interface_names(node, groups):
+    """Interfaces that `inbound-interface` or `outbound-interface` of a rule names"""
+    try:
+        if 'group' in node:
+            return members(groups, 'interface-group', negated(one(node, 'group'))[1], 'interface')
+        return [negated(n)[1] for n in node.get('name', {})]
+    except Unclear:
+        return []
+
+
+def matching_interfaces(node, groups, universe):
+    """Those in `universe` that the rule's `inbound-interface` or `outbound-interface` matches"""
     if set(node) == {'name'}:
         no, name = negated(one(node, 'name'))
         names = [name]
@@ -252,7 +263,7 @@ def match(rule, groups, family, inbound, outbound, state='new'):
                 found += [('protocol', ((n, n),)), ('icmp', _icmp(node, family))]
             elif key in ('inbound-interface', 'outbound-interface'):
                 field = key.removesuffix('-interface')
-                found.append((field, _interfaces(node, groups, getattr(box, field))))
+                found.append((field, matching_interfaces(node, groups, getattr(box, field))))
             elif key == 'connection-status' and one(node, 'nat') in ('destination', 'source'):
                 what = 'destination' if one(node, 'nat') == 'destination' else 'source'
                 found.append(('condition', (f'{what} was translated by NAT', True)))

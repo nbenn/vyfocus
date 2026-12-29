@@ -1,4 +1,4 @@
-"""Which traffic passes between two zones.
+"""Which traffic passes between two zones, or between interfaces if there are no zones.
 
 Follows what VyOS turns its config into (vyos-1x, data/templates/firewall/
 nftables.j2 and nftables-zone.j2). For a new connection:
@@ -14,11 +14,14 @@ nftables.j2 and nftables-zone.j2). For a new connection:
 A rule set without default-action drops, also when another one jumps to it.
 Interfaces in no zone: nothing filters what goes out there. Without a local zone,
 nothing filters what goes to and from the router.
+
+Without any zone, only step 1 exists and what it accepts is accepted. Interfaces
+that no rule tells apart then take the place of a zone, see `split`.
 """
 from dataclasses import dataclass, field
 
 from . import packets as p
-from .rules import Unclear, match, one
+from .rules import Unclear, interface_names, match, matching_interfaces, one
 
 FAMILIES = ('ipv4', 'ipv6')
 NAME = {'ipv4': 'name', 'ipv6': 'ipv6-name'}
@@ -31,8 +34,14 @@ class Zone:
     name: str
     interfaces: list
     local: bool = False   # the router itself
-    real: bool = True     # False: stands for interfaces without a zone, or the router without a local zone
+    real: bool = True     # False: not a zone of the config, but interfaces without one, or the router
     problem: str = ''
+    label: str = ''       # for a part of a zone, see `split`
+    inbound: list = None  # what rules call the interfaces when packets come in: for one in a VRF, the VRF
+
+    def __post_init__(self):
+        if self.inbound is None:
+            self.inbound = self.interfaces
 
 
 @dataclass
@@ -104,6 +113,8 @@ class Firewall:
         self.tree = tree.get('firewall', {})
         self.policy = tree.get('policy', {})
         self.groups = self.tree.get('group', {})
+        self.zoned = bool(self.tree.get('zone'))
+        self.ports = self._ports(tree)
         self.zones = self._zones(tree)
 
     # --- zones ---
@@ -115,7 +126,7 @@ class Firewall:
             zones.append(Zone(name, [*member.get('interface', {}), *(f'vrf {v}' for v in member.get('vrf', {}))],
                               local='local-zone' in node))
         if not zones:
-            return []
+            return list(split(self)[0].values())
         for a in zones:
             for b in zones:
                 if a is not b and any(interface_in(x, y.rstrip('*')) for x in a.interfaces for y in b.interfaces):
@@ -128,11 +139,75 @@ class Firewall:
             zones.append(Zone(ROUTER, [], local=True, real=False))
         return zones
 
+    def _ports(self, tree):
+        """{interface: its name for inbound-interface} of all interfaces that packets pass, also those
+        that only rules or zones know, such as l2tp*"""
+        known = {i['name']: i for i in interfaces(tree)}
+        inside = {m for kind in ('bridge', 'bonding') for node in tree.get('interfaces', {}).get(kind, {}).values()
+                  for m in node.get('member', {}).get('interface', {})}
+        out = {n: i['vrf'] or n for n, i in known.items() if i['carries_traffic']}
+        named = [n for _, node in self._mentions() for n in interface_names(node, self.groups)]
+        named += [n for z in self.tree.get('zone', {}).values() for n in z.get('member', {}).get('interface', {})]
+        for name in named:
+            if name in known:
+                if not known[name]['off'] and name not in inside and known[name]['type'] not in ('loopback', 'dummy'):
+                    out.setdefault(name, known[name]['vrf'] or name)
+            elif name != 'lo' and name not in tree.get('vrf', {}).get('name', {}) and \
+                    not any(interface_in(name, n) for n in out):
+                out[name] = name
+        return out
+
+    def _mentions(self):
+        """('inbound' or 'outbound', the rule's node) wherever a rule asks for an interface"""
+        for family in FAMILIES:
+            for chains in self.tree.get(family, {}).values():
+                for chain in chains.values():
+                    for rule in chain.get('rule', {}).values():
+                        if 'disable' not in rule:
+                            for field in ('inbound', 'outbound'):
+                                if f'{field}-interface' in rule:
+                                    yield field, rule[f'{field}-interface']
+
+    def signature(self, name):
+        """The same for two interfaces if nothing in the firewall treats them differently"""
+        if name not in self.ports:
+            return None
+        zone = self._zone_of(name) if self.zoned else None
+        out = [zone and zone.name]
+        for field, node in self._mentions():
+            text = self.ports[name] if field == 'inbound' else name
+            try:
+                out.append(bool(matching_interfaces(node, self.groups, frozenset({text}))))
+            except Unclear:
+                out.append('unclear')
+        for route in (r for kind in ('route', 'route6') for r in self.policy.get(kind, {}).values()):
+            out.append(any(interface_in(m, name) for m in route.get('interface', {})))
+        return tuple(out)
+
+    def _zone_of(self, name):
+        vrf = self.ports[name]
+        return next((z for z in self.zones if z.real for m in z.interfaces
+                     if interface_in(m, name) or vrf != name and m == f'vrf {vrf}'),
+                    Zone(NO_ZONE, [], real=False))
+
+    def part(self, names, label):
+        """The zone these interfaces are in, reduced to them"""
+        inbound = [self.ports[n] for n in names]
+        if not self.zoned:
+            return Zone(label, names, real=False, label=label, inbound=inbound)
+        zone = self._zone_of(names[0])
+        return Zone(zone.name, names, real=zone.real, problem=zone.problem, label=label, inbound=inbound)
+
     def zone(self, name):
         return next((z for z in self.zones if z.name == name), None)
 
     def _applies(self, source, target, family):
         """(rule set or None, verdict without one, reason) for a pair of zones"""
+        if not self.zoned:
+            chain = 'input' if target.local else 'output' if source.local else 'forward'
+            return None, 'accept', 'the router talking to itself is never filtered' if source.local and target.local \
+                else f'the rules in {family} {chain} filter' if self.tree.get(family, {}).get(chain, {}).get('filter') \
+                is not None else f'there is no {family} {chain} filter, so nothing filters this'
         node = self.tree['zone'].get(target.name, {})
         own = self.tree['zone'].get(source.name, {})
 
@@ -143,7 +218,7 @@ class Firewall:
             action = one(where, 'default-action', 'drop')
             return None, action, f'no rule set, default action of zone {zone.name}: {action}'
 
-        if source is target:
+        if source.name == target.name:
             if source.local:
                 return None, 'accept', 'the router talking to itself is never filtered'
             inside = node.get('intra-zone-filtering', {})
@@ -175,7 +250,7 @@ class Firewall:
     def access(self, source, target, family, state='new'):
         """What passes from zone to zone. state: 'new' connections, or 'established' to look at replies"""
         result = Access(source, target, family, cautions=self._cautions(source, target, family))
-        inbound = frozenset({''} if source.local else source.interfaces)
+        inbound = frozenset({''} if source.local else source.inbound)
         outbound = frozenset({''} if target.local else target.interfaces)
         boxes = [p.everything(family, inbound, outbound)]
         walk = _Walk(self, result, inbound, outbound, state)
@@ -185,8 +260,9 @@ class Firewall:
         base = self.tree.get(family, {}).get(chain, {}).get('filter')
         if base is not None and not (source.local and target.local):
             boxes = walk.run(f'{chain} filter', base, boxes, 'accept')
-            boxes += [o.box for o in result.outcomes if o.verdict == 'accept']
-            result.outcomes = [o for o in result.outcomes if o.verdict != 'accept']
+            if self.zoned:
+                boxes += [o.box for o in result.outcomes if o.verdict == 'accept']
+                result.outcomes = [o for o in result.outcomes if o.verdict != 'accept']
 
         # 2. The zones
         try:
@@ -203,10 +279,13 @@ class Firewall:
     def replies(self, access):
         """Traffic that may be started but whose replies are dropped"""
         policy = self.tree.get('global-options', {}).get('state-policy', {}).get('established', {}).get('action', {})
-        if 'accept' in policy:
+        if 'accept' in policy or not access.allowed:
             return []
         back = self.access(access.target, access.source, access.family, 'established').allowed if not policy else []
-        return p.minus(answers(access.allowed), back)
+        sent = answers(access.allowed)
+        if access.source.label or access.target.label:  # see `split`; with a VRF the names differ by direction
+            sent, back = ([b._replace(inbound=frozenset('*'), outbound=frozenset('*')) for b in x] for x in (sent, back))
+        return p.minus(p.joined(sent), p.joined(back))
 
     def _cautions(self, source, target, family):
         """Things outside the zones that can block traffic as well"""
@@ -221,7 +300,7 @@ class Firewall:
                 out.append(f'policy route {name} can drop this too; it is not evaluated here')
         if any(_can_block(chain) for hook in self.tree.get('bridge', {}).values() for chain in hook.values()):
             out.append('the bridge firewall can block this too; it is not evaluated here')
-        return out if source is not target or not source.local else []
+        return [] if source.local and target.local else out
 
     # --- what the report shows ---
 
@@ -248,6 +327,36 @@ class Firewall:
             return self._applies(a, b, family)[0]
         except Unclear:
             return None
+
+
+def split(*firewalls):
+    """Interfaces in classes that no rule and no zone tells apart, the same classes for all these
+    firewalls -> for each firewall {label: Zone}. A class is missing where its interfaces are"""
+    classes = {}
+    for name in dict.fromkeys(n for f in firewalls for n in f.ports):
+        classes.setdefault(tuple(f.signature(name) for f in firewalls), []).append(name)
+    out = [{} for _ in firewalls]
+    for names in classes.values():
+        label = _label(names, firewalls)
+        for firewall, zones in zip(firewalls, out):
+            if names[0] in firewall.ports:
+                zones[label] = firewall.part(names, label)
+    for firewall, zones in zip(firewalls, out):
+        zones[ROUTER] = next((z for z in firewall.zones if z.local), None) if firewall.zoned else None
+        zones[ROUTER] = zones[ROUTER] or Zone(ROUTER, [], local=True, real=False)
+    return out
+
+
+def _label(names, firewalls):
+    """An interface group with exactly these interfaces gives the name"""
+    if len(names) == 1:
+        return names[0]
+    for firewall in reversed(firewalls):
+        for group in firewall.groups.get('interface-group', {}):
+            found = interface_names({'group': {group: {}}}, firewall.groups)
+            if {n for n in firewall.ports if any(interface_in(m, n) for m in found)} == set(names):
+                return group
+    return ', '.join(names) if len(names) <= 3 else f'{names[0]}, {names[1]} and {len(names) - 2} more'
 
 
 def _jumps(ruleset):

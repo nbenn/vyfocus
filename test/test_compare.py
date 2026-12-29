@@ -87,6 +87,41 @@ class Compare(unittest.TestCase):
         self.assertTrue(r['unclear'])
 
 
+class WithoutZones(unittest.TestCase):
+    PORTS = '\n'.join(ZONES.splitlines()[:4])
+    LAN = """firewall ipv4 forward filter default-action drop
+        firewall ipv4 forward filter rule 10 action accept
+        firewall ipv4 forward filter rule 10 inbound-interface name eth1"""
+
+    def test_by_interface(self):
+        r = compare(config(self.PORTS, STATE, self.LAN),
+                    config(self.PORTS, STATE, self.LAN, 'firewall ipv4 forward filter rule 20 action accept',
+                           'firewall ipv4 forward filter rule 20 outbound-interface name eth2',
+                           'firewall ipv4 forward filter rule 20 protocol icmp'))
+        self.assertEqual([(e['from'], e['to'], e['text']) for e in r['allows']],
+                         [(['eth0', 'eth2'], 'eth2', 'icmp, from any, to any')])
+        self.assertEqual((r['blocks'], r['replies'], r['unclear'], r['zones']), ([], [], [], []))
+
+    def test_same_rules_as_zones(self):
+        """Moving to zones without an effect"""
+        r = compare(config(self.PORTS, STATE, self.LAN), config(
+            self.PORTS, STATE, rules('ALL', 'default-action accept'), 'firewall zone lan member interface eth1',
+            'firewall zone rest member interface eth0', 'firewall zone rest member interface eth2',
+            'firewall zone lan intra-zone-filtering action accept', 'firewall zone rest intra-zone-filtering action drop',
+            'firewall zone rest from lan firewall name ALL'))
+        self.assertEqual((r['allows'], r['replies']), ([], []))
+        self.assertEqual({e['family'] for e in r['blocks']}, {'ipv6'})  # had no rules before
+        self.assertEqual(r['zones'], ['the firewall now uses zones'])
+
+    def test_lost_replies(self):
+        r = compare(config(self.PORTS, STATE, self.LAN), config(self.PORTS, self.LAN))
+        self.assertEqual({(*e['from'], e['to']) for e in r['replies']}, {('eth1', 'eth0, eth2')})
+
+    def test_new_interface(self):
+        r = compare(config(self.PORTS), config(self.PORTS, 'interfaces ethernet eth7 address 192.0.2.129/25'))
+        self.assertIn('eth7', {e['to'] for e in r['allows']})
+
+
 class CommandLine(unittest.TestCase):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()

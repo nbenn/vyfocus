@@ -1,9 +1,9 @@
 /** Who may reach what: the table of zones, and the rules behind each cell */
 import { AlertTriangle, ArrowRight, Check, CircleHelp, CornerDownRight, ShieldCheck } from "lucide-react"
 import { useState } from "react"
-import type { Access as AccessData, Cell, Family, Kind, Model, Rule, RuleSet, Zone } from "./data"
+import { type Access as AccessData, type Cell, type Family, type Kind, type Model, type Rule, type RuleSet, type Zone, zoned } from "./data"
 import { cn } from "./lib/utils"
-import { Choice, Entries, Nothing, PacketLine, Section } from "./parts"
+import { Choice, Entries, PacketLine, Section } from "./parts"
 import { Badge } from "./ui/badge"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet"
 
@@ -18,24 +18,20 @@ const KINDS: Record<Kind, { word: string; text: string; style: string }> = {
 export function zoneTitle(zone: Zone | undefined, name: string) {
   if (!zone) return name
   if (zone.local) return zone.real ? `${zone.name} (router)` : "router"
-  return zone.real ? zone.name : "no zone"
+  return zone.name === "(no zone)" ? "no zone" : zone.name
 }
 
 export function AccessPage({ model }: { model: Model }) {
   const [family, setFamily] = useState<Family>("ipv4")
   const [open, setOpen] = useState<Cell | null>(null)
   const [hover, setHover] = useState<[string, string]>(["", ""])
-  if (!model.access) {
-    return <Section title="Who may reach what" icon={<ShieldCheck />}>
-      <Nothing>This config has no firewall zones. vyfocus interprets zone-based firewalls only, so there is no table. The rules are listed under Rule sets.</Nothing>
-    </Section>
-  }
   const data = model.access[family]
   const cells = new Map(data.cells.map((c) => [`${c.from} ${c.to}`, c]))
   const title = (name: string) => zoneTitle(model.zones.find((z) => z.name === name), name)
+  const under = (z: Zone) => !z.real && z.description && <div className="max-w-40 truncate text-xs font-normal text-muted-foreground">{z.description}</div>
   return (
     <Section title="Who may reach what" icon={<ShieldCheck />}
-      text="Rows open the connection, columns receive it. Click a cell for the rules behind it."
+      text={`Rows open the connection, columns receive it. Click a cell for the rules behind it.${zoned(model) ? "" : " This config has no zones, so the table is by interface; interfaces that all rules treat alike are together."}`}
       action={<Choice label="Address family" value={family} onChange={setFamily} options={[["ipv4", "IPv4"], ["ipv6", "IPv6"]]} />}>
       <div className="overflow-x-auto pb-2">
         <table className="w-full border-separate border-spacing-1 text-sm" onMouseLeave={() => setHover(["", ""])}>
@@ -44,7 +40,7 @@ export function AccessPage({ model }: { model: Model }) {
               <th className="px-2 text-left text-xs font-normal text-muted-foreground">from \ to</th>
               {model.zones.map((z) => (
                 <th key={z.name} scope="col" title={z.interfaces.join(", ")}
-                  className={cn("rounded-md px-2 py-1.5 font-medium whitespace-nowrap", hover[1] === z.name && "bg-accent")}>{title(z.name)}</th>
+                  className={cn("rounded-md px-2 py-1.5 font-medium whitespace-nowrap", hover[1] === z.name && "bg-accent")}>{title(z.name)}{under(z)}</th>
               ))}
             </tr>
           </thead>
@@ -52,7 +48,7 @@ export function AccessPage({ model }: { model: Model }) {
             {model.zones.map((a) => (
               <tr key={a.name}>
                 <th scope="row" title={a.interfaces.join(", ")}
-                  className={cn("sticky left-0 z-10 rounded-md bg-card px-2 py-1.5 text-left font-medium whitespace-nowrap", hover[0] === a.name && "bg-accent")}>{title(a.name)}</th>
+                  className={cn("sticky left-0 z-10 rounded-md bg-card px-2 py-1.5 text-left font-medium whitespace-nowrap", hover[0] === a.name && "bg-accent")}>{title(a.name)}{under(a)}</th>
                 {model.zones.map((b) => {
                   const cell = cells.get(`${a.name} ${b.name}`)!
                   const kind = KINDS[cell.kind]
@@ -157,7 +153,7 @@ export function RuleSetView({ set, reached }: { set: RuleSet; reached?: string[]
     <div className="space-y-2">
       <h3 className="flex flex-wrap items-center gap-2 font-semibold">
         <span className="text-muted-foreground font-normal">Rule set</span><span className="font-mono">{set.name}</span>
-        {!set.used && <Badge variant="outline">not used by any zone</Badge>}
+        {!set.used && <Badge variant="outline">not used</Badge>}
         {set.description && <span className="text-sm font-normal text-muted-foreground">{set.description}</span>}
       </h3>
       <div className="divide-y rounded-lg border">
@@ -189,7 +185,7 @@ export function RuleSetView({ set, reached }: { set: RuleSet; reached?: string[]
           <span className="text-muted-foreground">else</span>
           <span><span className={cn("font-semibold", ACTION[set.default])}>{set.default}</span>{set.default_jump && <span className="font-mono"> {set.default_jump}</span>}
             {!set.default_given && <span className="text-muted-foreground"> (VyOS default, not set in the config)</span>}
-            {["return", "continue"].includes(set.default) && <span className="text-muted-foreground"> (back to the rule set that jumped here; if a zone uses it directly: accepted)</span>}
+            {["return", "continue"].includes(set.default) && <span className="text-muted-foreground"> (back to the rule set that jumped here; if none did: accepted)</span>}
           </span>
         </div>
       </div>
