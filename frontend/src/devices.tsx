@@ -1,9 +1,9 @@
 /** All known devices, and everything about one of them. See vyfocus/device.py */
-import { ArrowLeft, ArrowRightLeft, Ban, Laptop, LogIn, LogOut } from "lucide-react"
+import { ArrowLeft, ArrowRightLeft, Ban, Laptop, LogIn, LogOut, Siren } from "lucide-react"
 import { useState } from "react"
 import { KINDS, zoneTitle } from "./access"
 import { type Family, type Item, type Kind, type Model, type Nat, type Packets, useFetched, when } from "./data"
-import { RuleName, type RuleOf } from "./events"
+import { type Alert, Alerts, RuleName, type RuleOf } from "./events"
 import { cn } from "./lib/utils"
 import { Address, Addresses, DataTable, DeviceLink, Entries, Mono, Nothing, Section } from "./parts"
 import { Badge } from "./ui/badge"
@@ -12,6 +12,7 @@ type Device = { address: string; name: string; mac: string; description: string;
 type Side = { zone: string; kind: Kind; allowed: Packets[]; blocked: Packets[]; ruleset: string; reason: string }
 type Details = Device & {
   note: string; family: Family; reaches: Side[]; reached_by: Side[]; groups: string[]; forwards: Nat[]
+  alerts: Alert[]
   blocked: (RuleOf & { source: Item; target: Item; service: string; count: number; last: number })[]
 }
 
@@ -60,6 +61,7 @@ function OneDevice({ model, router, address }: { model: Model; router: string; a
           { title: "Rule", cell: (r) => <><a href="#nat" className="hover:text-primary"><Mono>{r.number}</Mono></a> {r.description}</> }, { title: "Arrives at", cell: (r) => <Mono>{r.interface || "any"}</Mono> },
           { title: "Service", cell: (r) => <span className="flex gap-1.5"><Mono>{r.protocol.replace("tcp_udp", "tcp/udp")}</Mono><Entries entries={r.ports} /></span> }, { title: "Its port", cell: (r) => r.port ? <Mono>{r.port}</Mono> : "the same" }]} />
       </Section>}
+      {d.alerts.length > 0 && <Section title="Alerts from Suricata in the last 7 days" icon={<Siren />} text="False alarms are common."><Alerts alerts={d.alerts} empty="" /></Section>}
       <Section title="Blocked in the last 7 days" icon={<Ban />} text="Only rules and default actions that log appear here.">
         <DataTable rows={d.blocked} empty="Nothing from or to this device." search={(x) => JSON.stringify(x)} columns={[
           { title: "From", cell: (x) => <Address item={x.source} link /> }, { title: "To", cell: (x) => <Address item={x.target} link /> }, { title: "Service", cell: (x) => <Mono>{x.service}</Mono> },

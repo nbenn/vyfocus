@@ -76,12 +76,14 @@ def device(tree, address, status, log):
     order = [z['name'] for z in zones_section(firewall, tree)]
     others = sorted(firewall.zones, key=lambda z: order.index(z.name))
     seen = [b for b in (log or {}).get('blocked', []) if str(address) in (b['source'], b['target'])]
+    alerts = [a for a in (log or {}).get('alerts', []) if str(address) in (a['source'], a['target'])]
     return {**here, 'note': note, 'family': family,
             'reaches': [side(z, True) for z in others], 'reached_by': [side(z, False) for z in others],
             'groups': [g['name'] for g in groups_section(firewall, names) if _member(g, address)],
             'forwards': [r for r in nat_section(Reader(tree), firewall.groups, names)
                          if r['direction'] == 'destination' and not r['disabled'] and r['address']
                          and r['address']['text'] == str(address)],
+            'alerts': events.alerts_of(alerts, tree, (status or {}).get('leases', [])),
             'blocked': events.packets_of(seen, tree, (status or {}).get('leases', []))}
 
 

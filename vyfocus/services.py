@@ -23,11 +23,14 @@ SHAPE = {
     'containers': [{'name': TEXT, 'state': TEXT}],
     'sessions': [{'server': TEXT, 'count': NUMBER}],
     'neighbors': [{'protocol': TEXT, 'address': TEXT, 'up': FLAG, 'state': TEXT}],
+    'lists': [{'name': TEXT, 'entries': NUMBER, 'updated': NUMBER}],
+    'suricata': {'rules': NUMBER, 'updated': NUMBER},
     'unsaved': NUMBER,  # when the oldest change was made that a restart would lose, 0 if there is none
     'update': TEXT,     # a newer version of VyOS, if the config asks to look for one
 }
 DAY = 86400
 SHORT = 14 * DAY  # certbot renews 30 days before the end
+OLD = 30 * DAY    # rules of Suricata change daily
 RECENT = 5 * 60   # WireGuard shakes hands every 2 minutes while there is traffic
 
 # (name, page, paths in the config, units). A * in a path is any name
@@ -61,7 +64,8 @@ SERVICES = [
     ('Certificates', 'services', ['pki certificate'], []),
     ('Containers', 'services', ['container name'], []),
     ('Web proxy', 'services', ['service webproxy'], ['squid.service']),
-    ('Suricata', 'services', ['service suricata'], ['suricata.service']),
+    ('Blocklists', 'rules', ['firewall group remote-group *'], ['vyos-domain-resolver.service']),
+    ('Suricata', 'events', ['service suricata'], ['suricata.service']),
     ('SNMP', 'services', ['service snmp'], ['snmpd.service']),
     ('LLDP', 'services', ['service lldp'], ['lldpd.service']),
     ('mDNS repeater', 'services', ['service mdns repeater'], ['avahi-daemon.service']),
@@ -196,6 +200,17 @@ def _frr(run, command, nothing):
     return found if isinstance(found, type(nothing)) else nothing
 
 
+def suricata(run, show, active):
+    """How many rules it has, and when they were fetched. VyOS only does that when it is told to"""
+    if not active('suricata'):
+        return None
+    path = '/var/lib/suricata/rules/suricata.rules'
+    time = run('find', '/var/lib/suricata', '-path', path, '-printf', '%T@')
+    if not time:
+        return None if time is None else {'rules': 0}
+    return {'rules': int(run('awk', '/^(alert|drop|reject) /{n++} END{print n+0}', path)), 'updated': float(time)}
+
+
 def unsaved(run, show, active):
     """A commit since the start that is newer than the file with the saved config"""
     saved = run('stat', '-c', '%Y', '/config/config.boot')
@@ -215,7 +230,7 @@ def update(run, show, active):
 
 
 PARTS = {f.__name__: f for f in (units, dns, dynamic_dns, ranges, clock, certificates, backends, uplinks, containers,
-                                 sessions, neighbors, unsaved, update)}
+                                 sessions, neighbors, suricata, unsaved, update)}
 
 
 # --- on the server ---------------------------------------------------------
@@ -388,11 +403,70 @@ def _containers(status, *_):
                       [f"{c['name']} is not running" for c in found if c['state'] != 'running'])
 
 
+def _suricata(status, tree, now):
+    found = status.get('suricata')
+    kinds = tree['service']['suricata'].get('log', {}).get('eve', {}).get('type')
+    problems = ['its log leaves out the alerts'] if kinds and 'alert' not in kinds else []
+    if not found:
+        return [], problems
+    if not found['rules']:
+        return [], [*problems, 'it has no rules, so it finds nothing. "update suricata" on the router fetches them']
+    age = now - found.get('updated', now)
+    if age > OLD:
+        problems.append('its rules are older than a month. "update suricata" on the router fetches new ones')
+    return [f"{found['rules']:,} rules, {_age(age)}"], problems
+
+
+def _age(seconds):
+    if seconds < 7200:
+        return f'{max(0, seconds) / 60:.0f} minutes old'
+    return f'{seconds / DAY:.0f} days old' if seconds >= 2 * DAY else f'{seconds / 3600:.0f} hours old'
+
+
+def _lists(status, tree, now):
+    groups, found = tree['firewall']['group']['remote-group'], {x['name']: x for x in status.get('lists', [])}
+    usual = next(iter(tree['firewall'].get('global-options', {}).get('resolver-interval', {})), '300')
+    facts, problems = [], []
+    for name, group in groups.items():
+        if name not in found:
+            continue
+        x = found[name]
+        blocked = _blocked_by(name, status, tree)
+        age = now - x.get('updated', now)
+        facts.append(f"{name}: {x['entries']:,} entries" + (f', {_age(age)}' if 'updated' in x else '')
+                     + (f', {blocked:,} packets blocked' if blocked is not None else ''))
+        if not x['entries']:
+            problems.append(f'{name} is empty')
+        elif age > max(DAY, 3 * _seconds(next(iter(group.get('interval', {})), usual))):
+            problems.append(f'{name} has not been updated for too long')
+    return facts, problems
+
+
+def _seconds(text):
+    """'300' or '1d12h', as VyOS writes it"""
+    return int(text) if text.isdigit() else sum(
+        int(n) * {'s': 1, 'm': 60, 'h': 3600, 'd': DAY, 'w': 7 * DAY}[unit] for n, unit in re.findall(r'(\d+)([smhdw])', text))
+
+
+def _blocked_by(name, status, tree):
+    """Packets since the firewall was last loaded; None if no rule blocks with this list"""
+    counted = {(r['family'], r['ruleset'], r['rule']): r['packets'] for r in status.get('rules', [])}
+    out = None
+    for family in ('ipv4', 'ipv6'):
+        for kind, nodes in tree['firewall'].get(family, {}).items():
+            for sub, ruleset in nodes.items():
+                for number, rule in ruleset.get('rule', {}).items():
+                    used = any(name in rule.get(side, {}).get('group', {}).get('remote-group', {}) for side in ('source', 'destination'))
+                    if used and {'drop', 'reject'} & set(rule.get('action', {})) and 'disable' not in rule:
+                        out = (out or 0) + counted.get((family, sub if kind == 'name' else f'{kind} {sub}', number), 0)
+    return out
+
+
 DETAILS = {
     'DNS forwarding': _dns, 'Dynamic DNS': _dynamic, 'Time (NTP)': _clock, 'DHCP server': _ranges,
     'WireGuard': _wireguard, 'IPsec': _ipsec, 'OpenVPN': _openvpn, 'VRRP': _vrrp, 'BGP': _neighbors('BGP'),
     'OSPF': _neighbors('OSPF'), 'BFD': _neighbors('BFD'), 'HAProxy': _backends, 'Several uplinks': _uplinks,
-    'Certificates': _certificates, 'Containers': _containers, 'OpenConnect': _sessions('openconnect'), 'L2TP': _sessions('l2tp'),
+    'Certificates': _certificates, 'Containers': _containers, 'Suricata': _suricata, 'Blocklists': _lists, 'OpenConnect': _sessions('openconnect'), 'L2TP': _sessions('l2tp'),
     'SSTP': _sessions('sstp'), 'PPTP': _sessions('pptp'), 'PPPoE server': _sessions('pppoe'), 'IPoE server': _sessions('ipoe')}
 
 

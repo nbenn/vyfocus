@@ -1,12 +1,16 @@
-"""What has happened on a router: blocked packets, logins, config changes, connections, health.
+"""What has happened on a router: blocked packets, alerts of Suricata, logins, config changes, connections, health.
 
 `collect` runs on the router and reads its journal. It covers the hour before this one and
 this one so far, so nothing is lost if a report doesn't arrive. `merge` adds that to what
 the server has, `summary` answers the questions of the page and of an LLM.
 
-Only sentences composed here and the addresses of blocked packets leave the router, never lines of the log.
+Only sentences composed here, the names of alerts, and the addresses of blocked packets and alerts leave the router,
+never lines of the log.
 """
+import datetime
+import ipaddress
 import json
+import os
 import re
 
 from .firewall import Firewall, interface_in
@@ -15,7 +19,7 @@ from .rules import PROTOCOLS
 
 HOUR, KEEP = 3600, 7 * 86400
 LINES = 50_000  # of the journal, the newest
-PER_HOUR = 100  # kinds of blocked packets with details, the most frequent. `hours` counts all of them
+PER_HOUR = 100  # kinds of blocked packets and of alerts with details, the most frequent. `hours` counts all of them
 MOST_EVENTS, MOST_DEVICES = 2000, 5000
 
 HOOKS = {'FWD': 'forward', 'INP': 'input', 'OUT': 'output', 'PRE': 'prerouting'}
@@ -70,7 +74,7 @@ UNITS = ('ssh.service', 'ssh@*.service', 'sshguard.service', 'frr.service', 'str
 # --- on the router ---------------------------------------------------------
 
 def collect(run, now):
-    """`hours`, `blocked` and `events`, each only if it could be read"""
+    """`hours`, `blocked`, `alerts` and `events`, each only if it could be read"""
     since = int(now) // HOUR * HOUR - HOUR
     kernel = _journal(run, since, '--dmesg')
     others = [_journal(run, since, *(x for u in UNITS for x in ('--unit', u))), _journal(run, since, '--identifier', 'systemd')]
@@ -90,11 +94,58 @@ def collect(run, now):
         _count(events, {'kind': 'error', 'bad': False, 'text': f'{program[:60]} has logged errors'}, time, int(time) // HOUR)
     for time, text in _commits(run):
         _count(events, {'kind': 'config', 'bad': False, 'text': text}, time, time)
+    alerts = _alerts(run, since)
     boot = re.search(r'^btime (\d+)', run('cat', '/proc/stat') or '', re.M)
     if boot:
         _count(events, {'kind': 'health', 'bad': False, 'text': 'the router started'}, int(boot[1]))
     return {**({} if kernel is None else {'hours': list(hours.values()), 'blocked': _top(blocked.values())}),
+            **({} if alerts is None else {'alerts': alerts}),
             **({} if kernel is None and others == [None, None] else {'events': list(events.values())})}
+
+
+def _alerts(run, since):
+    """From the log that Suricata writes for programs, one JSON object in a line. None if there is none"""
+    log = re.search(r'^ +filetype: (\S+).*\n +filename: (\S+)', run('cat', '/run/suricata/suricata.yaml') or '', re.M)
+    if not log:
+        return None
+    if log[1] == 'syslog':
+        entries = _journal(run, since, '--unit', 'suricata.service')
+        if entries is None:
+            return None
+        lines = [text for _, _, text in entries]
+    else:
+        folder, name = os.path.split(os.path.join('/var/log/suricata', log[2]))
+        # The file gets a new name when it is full, so there can be two for these hours
+        files = run('find', folder, '-maxdepth', '1', '-name', name + '*', '-newermt', f'@{since}')
+        if files is None:
+            return None
+        # The file can be large, with much else in it: awk keeps only the newest alerts
+        text = run('awk', f'/"event_type":"alert"/ {{a[n++ % {LINES}] = $0}} '
+                          f'END {{for (i = n > {LINES} ? n - {LINES} : 0; i < n; i++) print a[i % {LINES}]}}',
+                   *files.splitlines()) if files else ''
+        if text is None:
+            return None
+        lines = text.splitlines()
+    table = {}
+    for line in lines:
+        try:
+            entry = json.loads(line[line.index('{'):])
+            time = datetime.datetime.fromisoformat(entry['timestamp']).timestamp()
+            if entry['event_type'] != 'alert' or time < since:
+                continue
+            alert, protocol = entry['alert'], entry.get('proto', '').lower()
+            ports = [entry[k] for k in ('src_port', 'dest_port') if entry.get(k)]
+            _count(table, {
+                'hour': int(time) // HOUR * HOUR, 'name': alert['signature'], 'id': alert['signature_id'],
+                'category': alert.get('category') or '', 'severity': alert['severity'], 'interface': entry.get('in_iface', ''),
+                # It writes IPv6 addresses with all their zeros
+                **{k: str(ipaddress.ip_address(entry[x])) for k, x in (('source', 'src_ip'), ('target', 'dest_ip'))},
+                'protocol': protocol,
+                # An alert can be about a reply. The service has the lower port, nearly always
+                'port': str(min(ports)) if ports else ''}, time)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return _top(table.values())
 
 
 def _errors(run, since):
@@ -185,7 +236,7 @@ def _count(table, entry, time, more=None):
 
 def _top(blocked):
     kept, per_hour = [], {}
-    for b in sorted(blocked, key=lambda b: -b['count']):
+    for b in sorted(blocked, key=lambda b: (b.get('severity', 0), -b['count'])):  # 1 is the most severe
         per_hour[b['hour']] = per_hour.get(b['hour'], 0) + 1
         if per_hour[b['hour']] <= PER_HOUR:
             kept.append(b)
@@ -199,7 +250,7 @@ def merge(log, report, leases, now, noticed=()):
     noticed: [(kind, bad, text)] that the server found by itself"""
     log = log or {}
     out = {'time': int(now)}
-    for part in ('hours', 'blocked', 'events'):
+    for part in ('hours', 'blocked', 'alerts', 'events'):
         table = {}
         for entry in [*log.get(part, []), *report.get(part, [])]:
             key = tuple(v for k, v in entry.items() if k not in ('count', 'first', 'last'))
@@ -224,7 +275,7 @@ def merge(log, report, leases, now, noticed=()):
         else:
             out['events'].append(entry)
     out['devices'] = known if known is None and not seen else [*dict.fromkeys([*(known or []), *seen])][-MOST_DEVICES:]
-    out['blocked'] = _top(out['blocked'])
+    out['blocked'], out['alerts'] = _top(out['blocked']), _top(out['alerts'])
     out['events'] = sorted(out['events'], key=lambda e: e['last'])[-MOST_EVENTS:]
     return out
 
@@ -278,8 +329,17 @@ def packets_of(blocked, tree, leases):
     return _most(table, 100)
 
 
+def alerts_of(alerts, tree, leases):
+    """The same alert about the same two devices becomes one entry, the most severe first"""
+    words, table = _Words(tree, leases), {}
+    for a in alerts:
+        _add(table, {k: a[k] for k in ('name', 'id', 'category', 'severity', 'interface')} | {
+            'source': words.address(a['source']), 'target': words.address(a['target']), 'service': _service(a)}, a)
+    return sorted(_most(table, 200), key=lambda a: a['severity'])
+
+
 def summary(log, tree, leases, days, now):
-    """The last days: `hours`, `events`, and `blocked` from the internet and from inside"""
+    """The last days: `hours`, `events`, `alerts`, and `blocked` from the internet and from inside"""
     words = _Words(tree, leases)
     since = int(now) // HOUR * HOUR - days * 86400 + HOUR
     hours = {}
@@ -299,6 +359,7 @@ def summary(log, tree, leases, days, now):
             _add(inside, words.packet(b), b)
     return {'time': log['time'], 'since': since, 'hours': sorted(hours.values(), key=lambda h: h['hour']),
             'blocked': {'sources': _most(sources), 'ports': _most(ports), 'inside': _most(inside, 200), 'rules': _most(rules)},
+            'alerts': alerts_of([a for a in log.get('alerts', []) if a['hour'] >= since], tree, leases),
             'internet': bool(words.internet), 'events': _together(e for e in log['events'] if e['last'] >= since)}
 
 

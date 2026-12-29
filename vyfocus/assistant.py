@@ -193,7 +193,8 @@ def server(source):
     def recent_events(router: str = '', days: int = 1, only_problems: bool = False) -> dict[str, Any]:
         """What has happened on the router in the last 1 to 7 days. events: logins, config changes, connections up or
         down, new devices, health. blocked: packets that the firewall has blocked, from the internet by `sources` and
-        `ports`, from `inside`, and by `rules`. Only rules and default actions that log appear there"""
+        `ports`, from `inside`, and by `rules`. Only rules and default actions that log appear there. alerts: what
+        Suricata has found; severity 1 is the most severe. False alarms are common"""
         found = source.events(pick(router), min(max(days, 1), 7))
         if not found:
             raise ConfigError('this router has not sent any events')
@@ -214,7 +215,8 @@ def server(source):
     @tool
     def about_device(address: str, router: str = '') -> dict[str, Any]:
         """Everything about the device with this address: zone, what it may reach (`reaches`, by zone), what may reach it
-        (`reached_by`), port forwarding to it, groups it is in, and packets from or to it that were blocked"""
+        (`reached_by`), port forwarding to it, groups it is in, packets from or to it that were blocked,
+        and alerts of Suricata about it"""
         found = source.device(pick(router), address)
 
         def short(side):

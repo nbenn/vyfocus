@@ -2,6 +2,7 @@
 
 For the tests, and to try the web page: python3 -m test.fake_router examples/home.set
 """
+import datetime
 import json
 import random
 import re
@@ -42,6 +43,15 @@ BLOCKED = [  # (how often in an hour, prefix, in, out, source, target, protocol,
     (1, 'ipv4-zone_things-default-D', 'eth1.30', 'eth1.20', '192.0.2.160', '192.0.2.70', 'ICMP', None),
     (6, 'ipv4-NAM-ALL-default-A', 'eth1', 'eth0', '192.0.2.11', '203.0.113.202', 'TCP', 443),
 ]
+ALERTS = [  # (hours ago, name, category, severity, source, port, target, port)
+    (0.3, 'ET SCAN Suspicious inbound to MSSQL port 1433', 'Potentially Bad Traffic', 2, '192.0.2.150', 50111, '192.0.2.20', 1433),
+    (0.4, 'ET MALWARE Example Botnet Check-in', 'A Network Trojan was detected', 1, '192.0.2.150', 50112, '203.0.113.66', 443),
+    (0.6, 'ET MALWARE Example Botnet Check-in', 'A Network Trojan was detected', 1, '192.0.2.150', 50113, '203.0.113.66', 443),
+    (0.5, 'ET INFO Observed DNS Query to .cloud TLD', 'Misc activity', 3, '192.0.2.21', 50114, '198.51.100.53', 53),
+    (0.5, 'SURICATA STREAM Packet with invalid timestamp', 'Generic Protocol Command Decode', 3, '203.0.113.80', 443,
+     '192.0.2.21', 50115),
+    (30, 'ET INFO Observed DNS Query to .cloud TLD', 'Misc activity', 3, '192.0.2.22', 50116, '198.51.100.53', 53),
+]
 HOOKS = {'forward': 'FWD', 'input': 'INP', 'output': 'OUT', 'prerouting': 'PRE'}
 
 
@@ -57,6 +67,18 @@ def journal(now, hours):
                             f'[{prefix}]IN={inside} OUT={outside} MAC=private SRC={source.format(chance.randint(3, 98))} '
                             f'DST={target} LEN=60 TTL=57 PROTO={protocol} {ports}WINDOW=64240 SYN URGP=0 '))
     return sorted(out)
+
+
+def eve(now):
+    """As Suricata writes it"""
+    out = [{'timestamp': '2020-01-01T00:00:00.000000+0000', 'event_type': 'dns', 'dns': {'rrname': 'private.example'}}]
+    for i, (ago, name, category, severity, source, port, target, to) in enumerate(ALERTS):
+        moment = datetime.datetime.fromtimestamp(now - ago * 3600, datetime.timezone.utc)
+        out.append({'timestamp': moment.strftime('%Y-%m-%dT%H:%M:%S.%f+0000'), 'flow_id': i, 'in_iface': 'eth1', 'event_type': 'alert',
+                    'src_ip': source, 'src_port': port, 'dest_ip': target, 'dest_port': to, 'proto': 'UDP' if 53 in (port, to) else 'TCP',
+                    'alert': {'action': 'allowed', 'gid': 1, 'signature_id': 2000000 + severity, 'rev': 1, 'signature': name,
+                              'category': category, 'severity': severity}, 'http': {'hostname': 'private.example'}})
+    return ''.join(json.dumps(x, separators=(',', ':')) + '\n' for x in out)
 
 
 def unit(name, state='active', since=0, load='loaded'):
@@ -91,6 +113,10 @@ def router(model, now=None, hours=1):
                 packets = zlib.crc32(text.encode()) % 7 * 1234
                 rules.append({'rule': {'comment': text, 'expr': [
                     {'match': {}}, {'counter': {'packets': packets, 'bytes': packets * 80}}, {'accept': None}]}})
+        lists = [g['name'] for g in model['groups'] if g['kind'] == 'remote-group']
+        rules += [{'set': {'name': ('R_' if family == 'ipv4' else 'R6_') + n, 'flags': ['interval'], **(
+            {'elem': [{'prefix': {'addr': f'203.0.113.{i}', 'len': 32}} for i in range(200)]} if family == 'ipv4' else {})}}
+                  for n in lists]
         return {'nftables': rules}
 
     def leases(version):
@@ -109,11 +135,17 @@ def router(model, now=None, hours=1):
     groups = next((t['rows'] for t in model['tables'] if t['title'] == 'VRRP'), [])
     openvpn = [n['interface'] for n in model['networks'] if n['interface'].startswith('vtun')]
     bgp = [n['address'] for n in (model['routing']['bgp'] or {'neighbors': []})['neighbors']]
+    suricata = any(line.startswith('service suricata') for line in model['lines'])
     answers = {
+        **({'cat /run/suricata/suricata.yaml': 'outputs:\n  - eve-log:\n      enabled: yes\n      filetype: regular #regular|syslog\n'
+                                               '      filename: eve.json\n',
+            'find /var/log/suricata': '/var/log/suricata/eve.json\n', '"event_type":"alert"': eve(now),
+            'find /var/lib/suricata': str(now - 40 * 86400), 'awk /^(alert': '41822\n'} if suricata else {}),
+        'find /config/firewall': f'R_BADHOSTS.txt {now - 5000}.25\n',
         'systemctl show': '\n'.join([
             *(unit(f'{u}.service', since=now - 1983500) for u in (
                 'pdns-recursor', 'chrony', 'isc-kea-dhcp4-server', 'ssh', 'strongswan', 'frr', 'keepalived', 'node_exporter',
-                'haproxy', 'vyos-wan-load-balance', 'accel-ppp@l2tp')),
+                'haproxy', 'vyos-wan-load-balance', 'accel-ppp@l2tp', 'suricata', 'vyos-domain-resolver')),
             unit('ddclient.service', 'active', now - 90000), unit('squid.service', 'failed'),
             unit('nginx.service', 'inactive', load='not-found')]),
         'rec_control get-all': 'all-outqueries\t5210\ncache-hits\t61044\ncache-misses\t4980\nquestions\t81234\n'

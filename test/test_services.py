@@ -60,7 +60,32 @@ class Health(unittest.TestCase):
         self.assertNotIn('private', json.dumps(status(MORE)))
 
     def test_without_status(self):
-        self.assertEqual({h['state'] for h in health(HOME, None)}, {'unknown'})
+        for tree in (HOME, PLAIN):
+            self.assertEqual({h['state'] for h in health(tree, None)}, {'unknown'})
+
+    def test_suricata(self):
+        found = status(PLAIN)
+        self.assertEqual(found['suricata'], {'rules': 41822, 'updated': NOW - 40 * 86400})
+        self.assertIn('older than a month', by_name(PLAIN, found)['Suricata']['problems'][0])
+        self.assertIn('has no rules', by_name(PLAIN, found | {'suricata': {'rules': 0}})['Suricata']['problems'][0])
+        fine = found | {'suricata': {'rules': 7, 'updated': NOW - 7200}}
+        self.assertEqual(by_name(PLAIN, fine)['Suricata']['facts'], ['7 rules, 2 hours old'])
+        silent = config('service suricata log eve type dns')
+        self.assertEqual(by_name(silent, fine)['Suricata']['problems'], ['its log leaves out the alerts'])
+
+    def test_blocklists(self):
+        found = status(PLAIN)
+        self.assertEqual(found['lists'], [{'name': 'BADHOSTS', 'entries': 200, 'updated': NOW - 5000 + 0.25}])
+        for r in found['rules']:
+            r['packets'] = 1234 if (r['family'], r['ruleset'], r['rule']) == ('ipv4', 'forward filter', '5') else 9
+        self.assertEqual(by_name(PLAIN, found)['Blocklists'], {
+            'name': 'Blocklists', 'page': 'rules', 'state': 'ok', 'problems': [], 'since': NOW - 1983500,
+            'facts': ['BADHOSTS: 200 entries, 83 minutes old, 1,234 packets blocked']})
+        later = by_name(PLAIN, found, NOW + 86400)['Blocklists']  # it should be fetched every 4 hours
+        self.assertEqual(later['problems'], ['BADHOSTS has not been updated for too long'])
+        found['lists'][0]['entries'] = 0
+        self.assertEqual(by_name(PLAIN, found)['Blocklists']['problems'], ['BADHOSTS is empty'])
+        self.assertNotIn('lists', status(HOME))
 
     def test_config_that_is_saved(self):
         def ask(saved, boot=NOW - 90_000, log=f'|{NOW - 5000}|kim|cli|x|\n|{NOW - 9000}|root|vyos-boot-config-loader|x|\n'):

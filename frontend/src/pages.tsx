@@ -3,7 +3,7 @@ import { ArrowRight, ArrowRightLeft, Boxes, Clock, Globe, KeyRound, ListTree, Ne
 import { RuleSetView } from "./access"
 import { bits, duration, type Family, type Model, type Nat, type Stats, when, zoned } from "./data"
 import { Address, DataTable, DeviceLink, Entries, List, Mono, Nothing, Off, Section } from "./parts"
-import { Handshake, useStatus } from "./status"
+import { ago, Handshake, useStatus } from "./status"
 import { Tables } from "./tables"
 import { Badge } from "./ui/badge"
 
@@ -167,12 +167,14 @@ export function BgpState({ address, stats }: { address: string; stats: Stats }) 
 }
 
 export function RulesPage({ model }: Props) {
+  const lists = useStatus()?.lists
+  const loaded = (name: string) => lists?.find((l) => l.name === name)
   return (
     <div className="space-y-6">
       <Section title="Groups" icon={<Boxes />}>
         <DataTable rows={model.groups} empty="No groups." search={(g) => `${g.name} ${g.description} ${g.members.map((m) => m.text + m.name)}`} columns={[
           { title: "Name", cell: (g) => <><Mono className="font-semibold">{g.name}</Mono><div className="text-xs text-muted-foreground">{g.kind}</div></> },
-          { title: "Members", cell: (g) => g.members.length ? <List items={g.members.map((m) => <Address item={m} />)} /> : <span className="text-warning">{g.note}</span> },
+          { title: "Members", cell: (g) => g.members.length ? <><List items={g.members.map((m) => <Address item={m} />)} />{g.kind === "remote-group" && loaded(g.name) && <div className="text-xs text-muted-foreground">{loaded(g.name)!.entries.toLocaleString()} entries{loaded(g.name)!.updated && `, updated ${ago(loaded(g.name)!.updated!)}`}</div>}</> : <span className="text-warning">{g.note}</span> },
           { title: "Description", cell: (g) => <>{g.description || "–"}{g.includes.length > 0 && <div className="text-xs text-muted-foreground">includes {g.includes.join(", ")}</div>}</> }]} />
       </Section>
       {(["ipv4", "ipv6"] as Family[]).map((f) => (

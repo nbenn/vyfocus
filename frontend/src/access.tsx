@@ -187,8 +187,8 @@ export function RuleSetView({ set, family, reached }: { set: RuleSet; family: Fa
               <dl className="grid grid-cols-[4rem_1fr] gap-x-2 gap-y-0.5 text-[0.82rem] [&_dt]:text-muted-foreground">
                 <dt>service</dt>
                 <dd className="flex gap-1.5"><span className="font-mono">{r.protocol.replace("tcp_udp", "tcp/udp") || "any"}</span>{r.ports.length > 0 && <Entries entries={r.ports} />}</dd>
-                <dt>from</dt><dd><Entries entries={r.source} /></dd>
-                <dt>to</dt><dd><Entries entries={r.destination} /></dd>
+                <dt>from</dt><dd className="min-w-0 [overflow-wrap:anywhere]"><Entries entries={r.source} /></dd>
+                <dt>to</dt><dd className="min-w-0 [overflow-wrap:anywhere]"><Entries entries={r.destination} /></dd>
                 {r.states.length > 0 && <><dt>state</dt><dd>{r.states.join(", ")}</dd></>}
                 {r.conditions.length > 0 && <><dt>only if</dt><dd className="font-mono">{r.conditions.map((c) => <div key={c}>{c}</div>)}</dd></>}
               </dl>

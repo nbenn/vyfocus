@@ -15,6 +15,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **What has happened there**: blocked packets and the rule behind each, logins, config changes, connections going up and down, new devices, failed services.
 - **Service health**: every service in the config, and whether it works, with a few numbers: DNS, DHCP ranges, time, VPNs, BGP, OSPF and BFD neighbours, HAProxy, certificates, containers and more. It also tells when a change of the config is not saved.
 - **Devices**: for each one what it may reach, what may reach it, port forwarding to it, and what was blocked.
+- **Suricata and blocklists**: alerts with the names of your devices, whether Suricata has current rules, and for each address list from the internet (`remote-group`) its size, its age and how much it blocks.
 - **Hints for cleaning up**: rules that never apply or had no packet for a while, unused rule sets and groups, port forwarding that the firewall blocks.
 - **Questions from an LLM** through MCP, answered by the same evaluation of the firewall.
 - **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
@@ -111,6 +112,7 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 - A device is new if its MAC address had no DHCP lease before. Phones that change their address show up again.
 - Anyone who can open the page sees who logged in and which device was blocked where.
 - Many services log little. So vyfocus also compares each report with the one before and notes what changed: a WireGuard peer that connects or goes quiet (no contact for 5 minutes, which is normal for an idle one), a HAProxy server that is down, an address range that is nearly full.
+- Alerts come from the EVE log of Suricata, 100 kinds per hour, the most severe first. Only the name of the alert, the addresses and the service leave the router. If Suricata listens on the interface to the internet, it sees the address of the router instead of the device, so let it listen on the inner ones. It has no rules until you run `update suricata` on the router.
 - Whatever else a program logs as an error is counted by program, without the text.
 
 For whole logs, use Loki or a similar tool.

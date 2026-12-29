@@ -1,24 +1,27 @@
 /** What has happened on the router: see vyfocus/events.py */
-import { AlertTriangle, Ban, Bug, Cable, GitCompareArrows, HeartPulse, History, Laptop, LogIn, type LucideIcon, ShieldAlert } from "lucide-react"
+import { AlertTriangle, Ban, Bug, Cable, GitCompareArrows, HeartPulse, History, Laptop, LogIn, type LucideIcon, ShieldAlert, Siren } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { type Family, type Item, type Model, useFetched, when } from "./data"
 import { cn } from "./lib/utils"
 import { Address, Choice, DataTable, List, Mono, Nothing, Section } from "./parts"
 import { ago } from "./status"
+import { Badge } from "./ui/badge"
 
 type Top = { count: number; last: number; others: string[]; different: number }
 export type RuleOf = { family: Family; ruleset: string; rule: string }
 export type Event = { kind: Kind; bad: boolean; text: string; count: number; first: number; last: number }
 type Kind = "login" | "config" | "connection" | "device" | "health" | "error"
 export type Events = {
-  time: number; since: number; internet: boolean; events: Event[]
+  time: number; since: number; internet: boolean; events: Event[]; alerts: Alert[]
   hours: { hour: number; internet: number; inside: number }[]
   blocked: {
     sources: (Top & { source: Item })[]; ports: (Top & { service: string })[]; rules: (Top & RuleOf)[]
     inside: (Top & RuleOf & { source: Item; target: Item; service: string; from: string; to: string })[]
   }
 }
+/** Of Suricata. Severity 1 is the most severe */
+export type Alert = Top & { name: string; id: number; category: string; severity: number; interface: string; source: Item; target: Item; service: string }
 type Days = "1" | "7"
 
 /** undefined: not there yet, null: the router has never sent any */
@@ -44,8 +47,27 @@ export function EventsPage({ model, router }: { model: Model; router: string }) 
         <Choice label="Time span" value={days} onChange={setDays} options={[["1", "24 hours"], ["7", "7 days"]]} />
       </div>
       <Happened events={events.events} />
+      {(events.alerts.length > 0 || model.lines.some((l) => l.startsWith("service suricata"))) && (
+        <Section title="Alerts from Suricata" icon={<Siren />} text="What it recognized in the traffic. It only watches and blocks nothing, and false alarms are common.">
+          <Alerts alerts={events.alerts} empty="None in this time. Service health shows whether Suricata runs and has rules." />
+        </Section>)}
       <Blocked model={model} events={events} days={days} />
     </div>
+  )
+}
+
+const SEVERITY: Record<number, [string, string]> = { 1: ["high", "border-warning/50 text-warning"], 2: ["medium", ""], 3: ["low", "text-muted-foreground"] }
+
+export function Alerts({ alerts, empty }: { alerts: Alert[]; empty: string }) {
+  return (
+    <DataTable rows={alerts} empty={empty} search={(a) => JSON.stringify(a)} columns={[
+      { title: "Alert", cell: (a) => <><span className="font-medium break-words">{a.name}</span><div className="text-xs text-muted-foreground">{a.category || "no category"}, rule {a.id}</div></> },
+      { title: "Severity", cell: (a) => { const [word, style] = SEVERITY[a.severity] ?? [String(a.severity), "text-muted-foreground"]; return <Badge variant="outline" className={style}>{word}</Badge> } },
+      { title: "From", cell: (a) => <Address item={a.source} link /> }, { title: "To", cell: (a) => <Address item={a.target} link /> },
+      { title: "Service", cell: (a) => <><Mono className="whitespace-nowrap">{a.service}</Mono><div className="text-xs text-muted-foreground">{a.interface}</div></> },
+      { title: "Count", cell: (a) => <span className="tabular-nums">{a.count.toLocaleString()}</span> },
+      { title: "Last", cell: (a) => <span className="text-xs whitespace-nowrap text-muted-foreground">{when(a.last)}</span> },
+    ]} />
   )
 }
 

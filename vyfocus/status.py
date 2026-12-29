@@ -5,6 +5,7 @@
 the router and again on the server, so keys cannot get into it by accident.
 A part that is missing could not be read, usually because it isn't configured.
 """
+import functools
 import json
 import re
 import subprocess
@@ -31,9 +32,11 @@ SHAPE = {
     'hours': [{'hour': NUMBER, 'interface': TEXT, **TIMES}],
     'blocked': [{'hour': NUMBER, 'family': TEXT, 'ruleset': TEXT, 'rule': TEXT, 'in': TEXT, 'out': TEXT, 'source': TEXT,
                  'target': TEXT, 'protocol': TEXT, 'port': TEXT, **TIMES}],
+    'alerts': [{'hour': NUMBER, 'name': TEXT, 'id': NUMBER, 'category': TEXT, 'severity': NUMBER, 'interface': TEXT,
+                'source': TEXT, 'target': TEXT, 'protocol': TEXT, 'port': TEXT, **TIMES}],
     'events': [{'kind': TEXT, 'bad': FLAG, 'text': TEXT, **TIMES}],
 }
-EVENTS = ('hours', 'blocked', 'events')
+EVENTS = ('hours', 'blocked', 'alerts', 'events')
 MOST = 20_000  # entries in a list
 OP_MODE = '/usr/libexec/vyos/op_mode/'
 HOOKS = {'FWD': 'forward', 'INP': 'input', 'OUT': 'output', 'PRE': 'prerouting'}
@@ -77,7 +80,9 @@ def collect(run=run, now=None):
 
     def active(unit):
         return any(u['unit'].startswith(unit) and u['state'] == 'active' for u in out.get('units', []))
-    parts = {'version': _version, 'uptime': _uptime, 'disk': _disk, 'rules': _rules, 'leases': _leases,
+    tables = functools.cache(lambda: _tables(run))
+    parts = {'version': _version, 'uptime': _uptime, 'disk': _disk, 'rules': lambda run: _rules(tables()),
+             'lists': lambda run: _lists(run, tables()), 'leases': _leases,
              'wireguard': _wireguard, 'ipsec': _ipsec, 'openvpn': _openvpn, 'vrrp': _vrrp}
     for name, part in [*parts.items(), *services.PARTS.items()]:
         try:
@@ -115,11 +120,26 @@ def _disk(run):
     return {'size': int(size) * 1024, 'used': int(used) * 1024}
 
 
-def _rules(run):
+def _tables(run):
+    return [(f, _json(run('nft', '-j', 'list', 'table', table, 'vyos_filter'))) for f, table in (('ipv4', 'ip'), ('ipv6', 'ip6'))]
+
+
+def _lists(run, tables):
+    """Address lists from the internet, `firewall group remote-group`. VyOS keeps each as a file and loads it into two sets"""
+    sizes = {}
+    for _, answer in tables:
+        for entry in (answer or {}).get('nftables', []):
+            found = re.fullmatch(r'R6?_(.+)', entry.get('set', {}).get('name', ''))
+            if found:
+                sizes[found[1]] = sizes.get(found[1], 0) + len(entry['set'].get('elem', []))
+    files = run('find', '/config/firewall', '-name', 'R_*.txt', '-printf', '%f %T@\\n') if sizes else ''
+    times = {name[2:-4]: float(time) for name, time in (line.split() for line in (files or '').splitlines())}
+    return [{'name': n, 'entries': size, **({'updated': times[n]} if n in times else {})} for n, size in sizes.items()] or None
+
+
+def _rules(answers):
     """VyOS marks each nftables rule with the hook, rule set and number it comes from"""
     out = []
-    answers = [(f, _json(run('nft', '-j', 'list', 'table', table, 'vyos_filter')))
-               for f, table in (('ipv4', 'ip'), ('ipv6', 'ip6'))]
     for family, answer in answers:
         for entry in (answer or {}).get('nftables', []):
             rule = entry.get('rule', {})

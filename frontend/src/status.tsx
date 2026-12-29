@@ -11,6 +11,7 @@ export type Status = {
   wireguard?: { interface: string; public_key: string; endpoint: string; handshake: number; received: number; sent: number }[]
   ipsec?: { name: string; up: boolean; tunnels: { name: string; up: boolean }[] }[]
   openvpn?: { interface: string; up: boolean; clients: { name: string; address: string; tunnel: string; since: string; received: string; sent: string }[] }[]
+  lists?: { name: string; entries: number; updated?: number }[]
   vrrp?: { group: string; interface: string; state: string; priority: number; since: number }[]
 }
 

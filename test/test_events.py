@@ -12,7 +12,7 @@ from vyfocus.model import build
 from vyfocus.status import collect
 from vyfocus.store import Routers
 
-HOME = load_file(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'examples', 'home.set'))
+HOME, PLAIN = (load_file(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'examples', n)) for n in ('home.set', 'no-zones.set'))
 NOW = 1_800_000_000 + 1800  # half past
 
 
@@ -42,6 +42,33 @@ class Router(unittest.TestCase):
                           'source': '2001:db8::1', 'target': '2001:db8::2', 'protocol': 'icmpv6'})
         for other in ('', 'eth0: something', '[ipv4-NAM-A-10-D]IN=eth0', '[x]IN=eth0 SRC=192.0.2.1'):
             self.assertIsNone(blocked_packet(other))
+
+    def test_alerts(self):
+        found = collect(router(build(PLAIN), NOW), NOW)
+        self.assertEqual({(a['name'].split()[1], a['severity'], a['port'], a['count']) for a in found['alerts']}, {
+            ('SCAN', 2, '1433', 1), ('MALWARE', 1, '443', 1), ('INFO', 3, '53', 1), ('STREAM', 3, '443', 1)})
+        self.assertNotIn('private', json.dumps(found))
+        self.assertNotIn('alerts', report())  # there is no Suricata
+        log = merge(merge(None, found, [], NOW), found, [], NOW)
+        shown = summary(log, PLAIN, [{'address': '192.0.2.150', 'name': 'camera'}], 1, NOW)['alerts']
+        self.assertEqual([(a['severity'], a['source']['name'], a['service'], a['count']) for a in shown[:2]],
+                         [(1, 'camera', 'tcp 443', 2), (2, 'camera', 'tcp 1433', 1)])
+        old = merge(None, report(), [], NOW)
+        del old['alerts']  # written by an earlier version
+        self.assertEqual(summary(old, HOME, [], 1, NOW)['alerts'], [])
+
+    def test_alerts_in_the_journal(self):
+        line = json.dumps({'timestamp': '2027-01-15T09:05:00.000000+0100', 'event_type': 'alert', 'src_ip': '2001:0db8:0000:0000:0000:0000:0000:0007',
+                           'dest_ip': '192.0.2.1', 'proto': 'ICMP', 'alert': {'signature': 'x', 'signature_id': 1, 'severity': 3}})
+
+        def run(*command):
+            if command[0] == 'cat' and 'suricata' in command[1]:
+                return '  - eve-log:\n      filetype: syslog #x\n      filename: eve.json\n'
+            if 'suricata.service' in command:
+                return ''.join(json.dumps({'MESSAGE': m, '__REALTIME_TIMESTAMP': '1'}) + '\n' for m in (line, 'x', '{"a": 1}'))
+            return None
+        found, = collect(run, NOW)['alerts']
+        self.assertEqual((found['source'], found['port'], found['category']), ('2001:db8::7', '', ''))
 
     def test_messages(self):
         for unit, text, expected in (

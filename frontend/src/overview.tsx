@@ -1,5 +1,5 @@
 /** Start page: live numbers if there is a Prometheus, and what deserves a look */
-import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick, Network, Route, Server, ShieldCheck, Timer, Waypoints } from "lucide-react"
+import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick, Network, Route, Server, ShieldCheck, Timer, Waypoints, Siren } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { zoneTitle } from "./access"
@@ -55,10 +55,12 @@ function Problems({ router }: { router: string }) {
   if (!events) return null
   const bad = events.events.filter((e) => e.bad)
   const blocked = events.hours.reduce((n, h) => n + h.inside, 0)
-  if (!bad.length && !blocked) return null
+  const severe = events.alerts.filter((a) => a.severity === 1)
+  if (!bad.length && !blocked && !severe.length) return null
   return (
     <Section title="Problems in the last 24 hours" icon={<AlertTriangle />} action={<a href="#events" className="text-sm text-primary hover:underline">All events</a>}>
-      <ul className="divide-y">{bad.slice(0, 5).map((e) => <EventLine key={e.text} event={e} />)}</ul>
+      {bad.length > 0 && <ul className="divide-y">{bad.slice(0, 5).map((e) => <EventLine key={e.text} event={e} />)}</ul>}
+      {severe.length > 0 && <p className="flex items-start gap-3 border-t py-2 text-sm first:border-t-0"><Siren className="mt-0.5 size-4 shrink-0 text-warning" aria-label="problem" /><span className="min-w-0 break-words">Suricata: {severe[0].name}, {severe[0].source.name || severe[0].source.text} to {severe[0].target.name || severe[0].target.text}{severe.length > 1 && `, and ${severe.length - 1} more of high severity`}</span></p>}
       <p className="mt-2 text-sm text-muted-foreground">{bad.length > 5 && `And ${bad.length - 5} more. `}{blocked > 0 && `${blocked.toLocaleString()} packets from ${events.internet ? "your own devices" : "devices"} were blocked.`}</p>
     </Section>
   )
