@@ -6,6 +6,7 @@ import { zoneTitle } from "./access"
 import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic, zoned } from "./data"
 import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
+import { ago, old, useStatus } from "./status"
 import { Choice, Mono, Nothing, Section } from "./parts"
 
 export function OverviewPage({ model, stats, router, error }: { model: Model; stats: Stats | null; router: string; error: string }) {
@@ -30,6 +31,7 @@ export function OverviewPage({ model, stats, router, error }: { model: Model; st
           <Tile icon={<KeyRound />} label="WireGuard peers" value={model.wireguard.reduce((n, w) => n + w.peers.length, 0)} href="#vpn" />
         </>}
       </div>
+      <StatusLine />
       {stats && <TrafficCard model={model} stats={stats} router={router} />}
       <div className="grid gap-6 xl:grid-cols-2">
         <Attention model={model} />
@@ -40,6 +42,30 @@ export function OverviewPage({ model, stats, router, error }: { model: Model; st
         ) : <Zones model={model} />}
       </div>
     </div>
+  )
+}
+
+/** Short facts from the router's own report */
+function StatusLine() {
+  const s = useStatus()
+  if (!s) return null
+  const quiet = s.rules?.filter((r) => r.rule !== "default" && !r.packets).length
+  const wireguard = s.wireguard?.filter((w) => Date.now() / 1000 - w.handshake < 480).length
+  const used = s.disk && (100 * s.disk.used) / s.disk.size
+  const down = s.ipsec?.filter((c) => !c.up || c.tunnels.some((t) => !t.up)).length
+  const facts: [string, ReactNode, string?][] = [
+    ["VyOS", s.version], ["Running for", s.uptime != null && duration(s.uptime)],
+    ["Disk", used != null && <>{Math.round(used)} % of {bytes(s.disk!.size)}{used > 90 && <AlertTriangle className="ml-1 inline size-4 text-critical" aria-label="nearly full" />}</>],
+    ["Devices with a lease", s.leases?.length, "#dhcp"],
+    ["WireGuard peers active", s.wireguard?.length ? `${wireguard} of ${s.wireguard.length}` : null, "#vpn"],
+    ["IPsec connections up", s.ipsec?.length ? <>{s.ipsec.length - down!} of {s.ipsec.length}{!!down && <AlertTriangle className="ml-1 inline size-4 text-warning" aria-label="some are down" />}</> : null, "#vpn"],
+    ["VRRP", s.vrrp?.length ? s.vrrp.map((v) => `${v.group}: ${v.state}`).join(", ") : null, "#availability"],
+    ["Rules without packets", s.rules && quiet, "#rules"],
+  ]
+  return (
+    <Section title="On the router" icon={<Server />} text={<>Reported {ago(s.time)}{old(s) && <span className="text-warning"> – the router has stopped sending this</span>}</>}>
+      <dl className="flex flex-wrap gap-x-10 gap-y-3 text-sm [&_dt]:text-xs [&_dt]:text-muted-foreground">{facts.map(([k, v, href]) => v != null && v !== false && <div key={k}><dt>{k}</dt><dd className="font-medium">{href ? <a href={href} className="hover:text-primary">{v}</a> : v}</dd></div>)}</dl>
+    </Section>
   )
 }
 

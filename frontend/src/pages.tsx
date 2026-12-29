@@ -1,8 +1,9 @@
 /** All pages except the access table and the overview */
 import { ArrowRight, ArrowRightLeft, Boxes, Clock, Globe, KeyRound, ListTree, Network as NetworkIcon, Route, Server, Tags } from "lucide-react"
 import { RuleSetView } from "./access"
-import { bits, duration, type Family, type Model, type Nat, type Stats, zoned } from "./data"
+import { bits, duration, type Family, type Model, type Nat, type Stats, when, zoned } from "./data"
 import { Address, DataTable, Entries, List, Mono, Nothing, Off, Section } from "./parts"
+import { Handshake, useStatus } from "./status"
 import { Tables } from "./tables"
 import { Badge } from "./ui/badge"
 
@@ -49,10 +50,27 @@ export function NatPage({ model }: Props) {
   )
 }
 
+/** Who has an address right now */
+function Leases({ model }: { model: Model }) {
+  const leases = useStatus()?.leases
+  if (!leases) return null
+  const fixed = new Map(model.dhcp.flatMap((d) => d.subnets.flatMap((s) => s.hosts.map((h) => [h.address, h.name] as const))))
+  return (
+    <Section title="Devices right now" icon={<Server />} text="Addresses that the DHCP server has given out">
+      <DataTable rows={leases} empty="No leases." search={(l) => `${l.address} ${l.name} ${l.mac} ${fixed.get(l.address) ?? ""}`} columns={[
+        { title: "Address", cell: (l) => <Mono>{l.address}</Mono> },
+        { title: "Name", cell: (l) => <>{fixed.get(l.address) ?? (l.name || "–")} {fixed.has(l.address) && <Badge variant="outline">fixed</Badge>}</> },
+        { title: "MAC", cell: (l) => <Mono>{l.mac || "–"}</Mono> },
+        { title: "Until", cell: (l) => l.end ? when(l.end) : "–" }]} />
+    </Section>
+  )
+}
+
 export function DhcpPage({ model }: Props) {
   if (!model.dhcp.length) return <Section title="DHCP" icon={<Server />}><Nothing>The router has no DHCP server.</Nothing></Section>
   return (
     <div className="space-y-6">
+      <Leases model={model} />
       {model.dhcp.map((n) => n.subnets.map((s) => (
         <Section key={n.name + s.subnet} title={<>{n.name} <Mono className="font-normal text-muted-foreground">{s.subnet}</Mono><Off when={n.disabled || s.disabled} /></>} icon={<Server />} text={n.description}>
           <dl className="mb-4 flex flex-wrap gap-x-8 gap-y-2 text-sm [&_dt]:text-xs [&_dt]:text-muted-foreground">
@@ -102,6 +120,7 @@ export function DnsPage({ model }: Props) {
 }
 
 export function VpnPage({ model }: Props) {
+  const status = useStatus()
   if (!model.wireguard.length && !model.tables.some((t) => t.page === "vpn")) return <Section title="VPN" icon={<KeyRound />}><Nothing>The config has no VPN.</Nothing></Section>
   return <div className="space-y-6">{model.wireguard.map((w) => (
     <Section key={w.name} title={<>WireGuard <Mono className="text-base">{w.name}</Mono></>} icon={<KeyRound />} text={[w.description, w.addresses.join(", "), w.port && `port ${w.port}`].filter(Boolean).join(" · ")}>
@@ -109,6 +128,7 @@ export function VpnPage({ model }: Props) {
         columns={[
           { title: "Peer", cell: (p) => <><span className="font-medium">{p.name}</span><Off when={p.disabled} /><div className="text-xs text-muted-foreground">{p.description}</div></> },
           { title: "Addresses", cell: (p) => <List items={p.allowed.map((a) => <Mono>{a}</Mono>)} /> },
+          ...(status?.wireguard ? [{ title: "Last contact", cell: (p: { public_key: string }) => <Handshake peer={p.public_key} /> }] : []),
           { title: "Endpoint", cell: (p) => p.endpoint ? <Mono>{p.endpoint}</Mono> : <span className="text-muted-foreground">connects to the router</span> },
           { title: "Public key", cell: (p) => <Mono className="text-xs break-all text-muted-foreground">{p.public_key}</Mono> },
           { title: "", cell: (p) => <span className="space-x-1">{p.preshared_key && <Badge variant="outline">preshared key</Badge>}{p.keepalive && <Badge variant="outline">keepalive {p.keepalive} s</Badge>}</span> },
@@ -157,7 +177,7 @@ export function RulesPage({ model }: Props) {
       </Section>
       {(["ipv4", "ipv6"] as Family[]).map((f) => (
         <Section key={f} title={`${f === "ipv4" ? "IPv4" : "IPv6"} rule sets`} icon={<ListTree />}>
-          <div className="space-y-8">{!Object.keys(model.access[f].rulesets).length && <Nothing>No rules.</Nothing>}{Object.values(model.access[f].rulesets).map((s) => <RuleSetView key={s.name} set={s} />)}</div>
+          <div className="space-y-8">{!Object.keys(model.access[f].rulesets).length && <Nothing>No rules.</Nothing>}{Object.values(model.access[f].rulesets).map((s) => <RuleSetView key={s.name} family={f} set={s} />)}</div>
         </Section>
       ))}
     </div>

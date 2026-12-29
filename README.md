@@ -10,6 +10,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **Search** in the whole config. An IPv4 address also finds the networks and ranges it is in.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
+- **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, disk.
 - **Questions from an LLM** through MCP, answered by the same evaluation of the firewall.
 - **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
 
@@ -93,9 +94,13 @@ set service monitoring prometheus node-exporter listen-address 192.0.2.1
 set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 ```
 
+**What the router is doing** is not in those exporters, so the router sends it itself: `vyfocus.pyz status` collects it with the scripts behind the `show` commands and `nft`, and [deploy/vyos-status.sh](deploy/vyos-status.sh) sends it every few minutes. vyfocus never logs in to the router. The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
+
+This follows the source code of VyOS, but has **not run on a real VyOS yet**. A part that can't be read is left out.
+
 ## Ask an LLM
 
-vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, and compare versions. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
+vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions and see the router's last status. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
 
 With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/nbenn/vyfocus"`):
 
@@ -119,7 +124,9 @@ claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --heade
 - What vyfocus does not understand in a rule makes the cell *unclear*. It never guesses.
 - NAT is listed, not computed into the table: the firewall sees the translated addresses.
 
-Ideas for later: IPsec, VRRP, and hit counters per rule, WireGuard handshakes and DHCP leases, which the exporters don't provide.
+- `check` finds the interface behind an address by the addresses and static routes in the config. It doesn't know routes learned from BGP, OSPF or DHCP.
+
+Ideas for later: states of OSPF and BFD, and the last blocked connections. Logs in general are better off in Loki or a similar tool.
 
 ## Development
 
@@ -135,6 +142,12 @@ python3 -m test.fake_prometheus
 
 ```bash
 VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="{router}"' vyfocus serve
+```
+
+This sends an invented status for an example config:
+
+```bash
+python3 -m test.fake_router examples/home.set | curl -H 'Authorization: Bearer dev' --data-binary @- http://127.0.0.1:8080/api/status/gateway
 ```
 
 ```bash

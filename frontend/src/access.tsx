@@ -1,4 +1,5 @@
 /** Who may reach what: the table of zones, and the rules behind each cell */
+import { useStatus } from "./status"
 import { AlertTriangle, ArrowRight, Check, CircleHelp, CornerDownRight, ShieldCheck } from "lucide-react"
 import { useState } from "react"
 import { type Access as AccessData, type Cell, type Family, type Kind, type Model, type Rule, type RuleSet, type Zone, zoned } from "./data"
@@ -129,7 +130,7 @@ function Detail({ cell, data, model, title, family }: { cell: Cell; data: Access
         {(cell.kind === "except" ? cell.blocked : cell.allowed).map((x, i) => <PacketLine key={i} packets={x} />)}
         {cell.kind === "some" && <p className="text-xs text-muted-foreground">Anything else is {cell.denied_with.includes("reject") ? "refused" : "dropped"}.</p>}
       </div>
-      {sets.map((name) => data.rulesets[name] && <RuleSetView key={name} set={data.rulesets[name]} reached={cell.reached[name] ?? []} />)}
+      {sets.map((name) => data.rulesets[name] && <RuleSetView key={name} family={family} set={data.rulesets[name]} reached={cell.reached[name] ?? []} />)}
     </div>
   )
 }
@@ -147,7 +148,12 @@ function order(names: string[], sets: Record<string, RuleSet>, seen: string[] = 
 
 const ACTION: Record<string, string> = { accept: "text-good", drop: "text-critical", reject: "text-critical", missing: "text-warning" }
 
-export function RuleSetView({ set, reached }: { set: RuleSet; reached?: string[] }) {
+export function RuleSetView({ set, family, reached }: { set: RuleSet; family: Family; reached?: string[] }) {
+  const counters = useStatus()?.rules?.filter((r) => r.family === family && r.ruleset === set.name)
+  const hits = (rule: string) => {
+    const found = counters?.find((c) => c.rule === rule)
+    return found && <span title="Packets since the firewall was last loaded, which happens with every change of it" className={cn("ml-auto text-xs whitespace-nowrap tabular-nums", found.packets ? "text-muted-foreground" : "text-warning")}>{found.packets ? `${found.packets.toLocaleString()} packets` : "no packets yet"}</span>
+  }
   const never = (r: Rule) => !!reached && !r.disabled && !reached.includes(r.number)
   return (
     <div className="space-y-2">
@@ -168,6 +174,7 @@ export function RuleSetView({ set, reached }: { set: RuleSet; reached?: string[]
                 {r.disabled && <Badge variant="outline">disabled</Badge>}
                 {never(r) && <Badge variant="outline">{r.states.length && !r.states.includes("new") ? "not for new connections" : "no effect here"}</Badge>}
                 {r.log && <Badge variant="outline">logged</Badge>}
+                {!r.disabled && hits(r.number)}
               </div>
               <dl className="grid grid-cols-[4rem_1fr] gap-x-2 gap-y-0.5 text-[0.82rem] [&_dt]:text-muted-foreground">
                 <dt>service</dt>
@@ -183,9 +190,10 @@ export function RuleSetView({ set, reached }: { set: RuleSet; reached?: string[]
         ))}
         <div className="grid grid-cols-[3rem_1fr] gap-x-2 p-3 text-sm">
           <span className="text-muted-foreground">else</span>
-          <span><span className={cn("font-semibold", ACTION[set.default])}>{set.default}</span>{set.default_jump && <span className="font-mono"> {set.default_jump}</span>}
+          <span className="flex flex-wrap items-center gap-x-1"><span className={cn("font-semibold", ACTION[set.default])}>{set.default}</span>{set.default_jump && <span className="font-mono"> {set.default_jump}</span>}
             {!set.default_given && <span className="text-muted-foreground"> (VyOS default, not set in the config)</span>}
             {["return", "continue"].includes(set.default) && <span className="text-muted-foreground"> (back to the rule set that jumped here; if none did: accepted)</span>}
+            {hits("default")}
           </span>
         </div>
       </div>

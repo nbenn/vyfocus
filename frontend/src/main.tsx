@@ -8,6 +8,7 @@ import { cn } from "./lib/utils"
 import { OverviewPage } from "./overview"
 import { DhcpPage, DnsPage, NatPage, NetworksPage, RestPage, RoutingPage, RulesPage, VpnPage } from "./pages"
 import { SearchBox } from "./search"
+import { StatusContext, useFetchedStatus } from "./status"
 import { Tables } from "./tables"
 import { RoutersPage, useStats } from "./routers"
 import "./style.css"
@@ -74,6 +75,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
   const [error, setError] = useState("")
   const name = router?.name ?? "", versions = router?.versions ?? []
   const { stats, error: statsError } = useStats(name, live)
+  const status = useFetchedStatus(name)
   const shown = version || versions[0]?.id
   useEffect(() => {
     if (!shown) return
@@ -91,7 +93,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
   const pages = PAGES.filter(([id]) => id === "history" ? !report : !optional.includes(id) || model.tables.some((t) => t.page === id))
   const props = { model, stats }
   return (
-    <div className="min-h-screen lg:grid lg:grid-cols-[15.5rem_1fr]">
+    <StatusContext.Provider value={version ? null : status}><div className="min-h-screen lg:grid lg:grid-cols-[15.5rem_1fr]">
       <aside className="flex flex-col border-b bg-sidebar lg:sticky lg:top-0 lg:h-screen lg:border-r lg:border-b-0">
         <div className="flex items-center gap-3 px-5 pt-5 pb-4">
           <span className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground"><Focus className="size-5" /></span>
@@ -107,7 +109,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 lg:flex-1 lg:flex-col">
           {pages.map(([id, title, Icon]) => (
             <a key={id} href={`#${id}`} aria-current={page === id ? "page" : undefined}
-              className={cn("flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm whitespace-nowrap transition-colors", page === id ? "bg-accent font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+              className={cn("flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm whitespace-nowrap lg:py-1.5 transition-colors", page === id ? "bg-accent font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
               <Icon className={cn("size-4 shrink-0", page === id && "text-primary")} />{title}</a>))}
         </nav>
         <div className="hidden space-y-2 border-t p-4 text-xs text-muted-foreground lg:block">
@@ -132,7 +134,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
         {page === "rest" && <RestPage {...props} />}
         {page === "history" && versions.length > 0 && <HistoryPage key={versions[0].id} router={router!} routers={routers} />}
       </main>
-    </div>
+    </div></StatusContext.Provider>
   )
 }
 
