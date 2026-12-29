@@ -58,8 +58,6 @@ LABS = {
                       'router': '192.0.2.193'},
         'lease': 'guest',
         'login': ('lan', '192.0.2.1'),
-        # Port forwarding, which `check` leaves out: the address of the router leads to the web server
-        'instead': {('203.0.113.50', '203.0.113.2', 'tcp', 443): 'accept'},
         'status': {
             'leases': lambda x: any(e['address'].startswith('192.0.2.1') and e['mac'] for e in x),
             'wireguard': lambda x: len(x) == 2 and sum(e['handshake'] > 0 and e['received'] > 0 for e in x) == 1,
@@ -137,8 +135,7 @@ def probes(name):
                 if (':' in source) != (':' in target):
                     continue
                 for protocol, port in [('ping', None), *(('tcp', p) for p in TCP), *(('udp', p) for p in UDP)]:
-                    expected = lab.get('instead', {}).get((source, target, protocol, port)) or _expected(
-                        known, source, target, protocol, port)
+                    expected = _expected(known, source, target, protocol, port)
                     if expected:
                         out.append({'source': source, 'target': target, 'protocol': protocol, 'port': port, 'expected': expected})
     return out

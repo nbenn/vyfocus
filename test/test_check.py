@@ -64,6 +64,31 @@ class Check(unittest.TestCase):
         with self.assertRaises(ConfigError):  # dropped by the routing, not on the internet
             locate(cfg, firewall, ipaddress.ip_address('10.2.0.1'))
 
+    def test_port_forwarding(self):
+        # Without a destination address in the rule, the router forwards the port whatever the address was
+        for target in ('203.0.113.2', '192.0.2.10', '198.51.100.20'):
+            with self.subTest(target):
+                found = check(OLD, '203.0.113.50', target, 'tcp', 443)
+                self.assertEqual((found['verdict'], found['to']['address']), ('accept', '198.51.100.10'))
+                self.assertIn('destination NAT rule 10', found['notes'][0])
+        self.assertEqual(check(OLD, '203.0.113.50', '192.0.2.10', 'tcp', 80)['verdict'], 'drop')
+        self.assertEqual(check(OLD, '203.0.113.50', '192.0.2.10', 'tcp')['verdict'], 'depends')  # on the port
+        self.assertEqual(check(OLD, '192.0.2.70', '192.0.2.10', 'tcp', 443)['verdict'], 'drop')  # not from the internet
+
+        def ask(*lines, port=8443):
+            nat = [f'nat destination rule {line}' for line in lines]
+            return check(config(ZONES, rules('W', '10 action accept', '10 protocol tcp', '10 destination port 443',
+                                             'default-action drop'), 'firewall zone dmz from wan firewall name W', *nat),
+                         '203.0.113.50', '203.0.113.2', 'tcp', port)
+        base = ('20 protocol tcp', '20 destination port 8443', '20 inbound-interface name eth0',
+                '20 translation address 198.51.100.10', '20 translation port 443')
+        self.assertEqual((ask(*base)['verdict'], ask(*base)['port']), ('accept', 443))
+        self.assertEqual(ask(*base, port=443)['to']['address'], '203.0.113.2')
+        self.assertEqual(ask(*base, '20 disable')['to']['address'], '203.0.113.2')
+        self.assertEqual(ask(*base, '5 exclude', '5 source address 203.0.113.0/24')['to']['address'], '203.0.113.2')
+        self.assertEqual(ask(*base, '5 source address 192.0.2.0/24', '5 exclude')['to']['address'], '198.51.100.10')
+        self.assertEqual(ask(*base, '5 protocol tcp', '5 translation address 198.51.100.0/24')['verdict'], 'unclear')
+
     def test_blocked_replies(self):
         cfg = config(ZONES, rules('A', '10 action accept', 'default-action drop'), rules('B', 'default-action drop'),
                      'firewall zone dmz from lan firewall name A', 'firewall zone lan from dmz firewall name B')

@@ -455,7 +455,7 @@ def lost_forwards(tree, nat, zones):
                 or rule['interface'] not in outside or not rule['address']):
             continue
         try:  # some address on the internet that no config has
-            found = check(tree, '192.88.99.1', rule['address']['text'], rule['protocol'].split('_')[0], int(port))
+            found = check(tree, '192.88.99.1', rule['address']['text'], rule['protocol'].split('_')[0], int(port), forwarded=True)
         except ConfigError:
             continue
         if found['verdict'] in ('drop', 'reject'):

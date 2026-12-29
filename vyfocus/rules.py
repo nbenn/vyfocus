@@ -47,6 +47,9 @@ CONDITIONS = {'conntrack-helper', 'connection-mark', 'dscp', 'dscp-exclude', 'fi
               'time', 'ttl'}
 
 
+TRANSLATED = 'destination was translated by NAT'
+
+
 class Unclear(Exception):
     """Something this program can't interpret"""
 
@@ -265,8 +268,8 @@ def match(rule, groups, family, inbound, outbound, state='new'):
                 field = key.removesuffix('-interface')
                 found.append((field, matching_interfaces(node, groups, getattr(box, field))))
             elif key == 'connection-status' and one(node, 'nat') in ('destination', 'source'):
-                what = 'destination' if one(node, 'nat') == 'destination' else 'source'
-                found.append(('condition', (f'{what} was translated by NAT', True)))
+                found.append(('condition', (TRANSLATED if one(node, 'nat') == 'destination' else
+                                            'source was translated by NAT', True)))
             elif key in CONDITIONS:
                 found.append(('condition', ('; '.join(set_lines({key: node})), True)))
             else:

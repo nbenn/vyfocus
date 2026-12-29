@@ -21,7 +21,7 @@ class Lab(unittest.TestCase):
         home = {(p['source'], p['target'], p['protocol'], p['port']): p['expected'] for p in lab.probes('home')}
         self.assertEqual(home['192.0.2.80', '192.0.2.10', 'tcp', 445], 'accept')
         self.assertEqual(home['192.0.2.90', '203.0.113.50', 'tcp', 80], 'reject')
-        self.assertNotIn(('203.0.113.50', '198.51.100.10', 'tcp', 443), home)  # depends on port forwarding
+        self.assertEqual(home['203.0.113.50', '192.0.2.70', 'tcp', 443], 'accept')  # port forwarding, whatever the address
 
     def test_judge(self):
         tree = lab.tree('home')

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sends the config to vyfocus after every commit. Not tested on a real VyOS yet.
+# Sends the config to vyfocus after every commit.
 #
 # On the router:
 #   /config/scripts/commit/post-hooks.d/90-vyfocus   this file, executable

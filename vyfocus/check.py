@@ -5,13 +5,14 @@ from . import packets as p
 from .config import ConfigError
 from .firewall import NO_ZONE, Firewall, answers, interface_in, interfaces
 from .model import Names, box_text, describe_box, zones_section
-from .rules import PROTOCOLS
+from .rules import PROTOCOLS, TRANSLATED, Unclear, match, one
 
 ICMP = {4: ('icmp', 8), 6: ('ipv6-icmp', 128)}  # number of the echo request
 
 
-def check(tree, source, destination, protocol='tcp', port=None):
-    """-> {verdict: accept, drop, reject, unclear or depends; parts: [...]; from, to, notes}"""
+def check(tree, source, destination, protocol='tcp', port=None, forwarded=False):
+    """-> {verdict: accept, drop, reject, unclear or depends; parts: [...]; from, to, notes}
+    forwarded: port forwarding is done, `destination` is the translated address"""
     try:
         source, destination = ipaddress.ip_address(source), ipaddress.ip_address(destination)
     except ValueError as e:
@@ -29,23 +30,42 @@ def check(tree, source, destination, protocol='tcp', port=None):
         raise ConfigError('a port needs protocol tcp or udp, and is between 1 and 65535')
 
     firewall, names = Firewall(tree), Names(tree)
-    sides = [locate(tree, firewall, a) for a in (source, destination)]
-    notes = [note for _, _, note in sides if note]
-    (a, inbound, _), (b, outbound, _) = sides
-    access = firewall.access(a, b, family)
 
     def point(n):
         return ((int(n), int(n)),)
-    wanted = p.everything(family, _only(a, inbound, a.inbound), _only(b, outbound, b.interfaces))._replace(
-        protocol=point(PROTOCOLS[protocol]), source=point(source), destination=point(destination))
-    if port is not None:
-        wanted = wanted._replace(destination_port=point(port))
-    if protocol == ICMP[source.version][0]:
-        wanted = wanted._replace(icmp=point(icmp * 256))
+
+    def packets(inbound, outbound):
+        box = p.everything(family, inbound, outbound)._replace(
+            protocol=point(PROTOCOLS[protocol]), source=point(source), destination=point(destination))
+        if port is not None:
+            box = box._replace(destination_port=point(port))
+        return box._replace(icmp=point(icmp * 256)) if protocol == ICMP[source.version][0] else box
+
+    a, inbound, note = locate(tree, firewall, source)
+    notes, other = [note] if note else [], None
+    if not a.local and not forwarded:
+        rule, target, other = _forward(tree, firewall, packets((firewall.ports.get(inbound, inbound),), ('',)), family)
+        if target:
+            address, new_port = target
+            found = check(tree, str(source), address, protocol, new_port or port, forwarded=True)
+            found['notes'].insert(0, f'port forwarding (destination NAT rule {rule}) sends connections to {destination} on to '
+                                     f"{address}{f' port {new_port}' if new_port else ''}, so this is about that address")
+            return found
+        if other:
+            notes.append(f'destination NAT rule {rule} may send this to another address, before the firewall sees it: '
+                         'then check with that address')
+    b, outbound, note = locate(tree, firewall, destination)
+    notes += [note] if note else []
+    access = firewall.access(a, b, family)
+    wanted = packets(_only(a, inbound, a.inbound), _only(b, outbound, b.interfaces))
 
     parts = []
     for o in access.outcomes:
         box = p.box_intersect(o.box, wanted)
+        if box and not other:
+            # Rules can ask whether port forwarding was applied, and that is known here
+            box = None if (TRANSLATED, not forwarded) in box.conditions else box._replace(
+                conditions=box.conditions - {(TRANSLATED, forwarded)})
         if box:
             unsure = any(name.startswith('?') for name, _ in box.conditions)
             parts.append({'verdict': 'unclear' if unsure else o.verdict,
@@ -57,12 +77,37 @@ def check(tree, source, destination, protocol='tcp', port=None):
     reply = _anywhere(answers([wanted])[0])
     if 'accept' in verdicts and any(p.box_intersect(_anywhere(r), reply) for r in firewall.replies(access)):
         notes.append('the replies are blocked, so the connection does not work')
-    if b.local and not a.local and tree.get('nat', {}).get('destination'):
-        notes.append('this is about the router itself; port forwarding (destination NAT) is applied before the '
-                     'firewall and may send the connection elsewhere: then check with the translated address')
-    return {'verdict': verdicts.pop() if len(verdicts) == 1 else 'depends', 'parts': parts,
+    return {'verdict': other or (verdicts.pop() if len(verdicts) == 1 else 'depends'), 'parts': parts,
             'from': _side(a, source, inbound, names), 'to': _side(b, destination, outbound, names),
             'protocol': protocol, 'port': port, 'notes': notes}
+
+
+def _forward(tree, firewall, wanted, family):
+    """The first destination NAT rule for these packets -> (number, (address, port or None) if it applies to all of them,
+    `depends` or `unclear` if it is not certain that it does). The router uses only the first one"""
+    rules = tree.get('nat66' if family == 'ipv6' else 'nat', {}).get('destination', {}).get('rule', {})
+    for number, rule in sorted(rules.items(), key=lambda x: int(x[0]) if x[0].isdigit() else 0):
+        if 'disable' in rule:
+            continue
+        conditions = {k: v for k, v in rule.items() if k not in ('translation', 'exclude', 'load-balance')}
+        box = match(conditions, firewall.groups, family, wanted.inbound, wanted.outbound)
+        if not box or not p.box_intersect(box, wanted):
+            continue
+        if any(name.startswith('?') for name, _ in box.conditions):
+            return number, None, 'unclear'
+        if box.conditions or p.minus([wanted], [box]):
+            return number, None, 'depends'
+        if 'exclude' in rule:
+            break
+        try:
+            to = rule.get('translation', {})
+            address, port = str(ipaddress.ip_address(one(to, 'address', ''))), one(to, 'port')
+            if 'redirect' in to or 'load-balance' in rule or port and not port.isdigit():
+                raise Unclear
+            return number, (address, port and int(port)), None
+        except (ValueError, Unclear):  # a network, several addresses, the router itself, ...
+            return number, None, 'unclear'
+    return None, None, None
 
 
 def _anywhere(box):

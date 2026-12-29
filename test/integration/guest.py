@@ -194,7 +194,9 @@ def traffic(lab):
         space = lab['lease']
         device = f"lab{lab['networks'][space][1] or 0}"
         # Only the lease is wanted: the script that would change the address is replaced
-        print(sh('ip', 'netns', 'exec', space, 'timeout', '40', 'dhclient', '-1', '-d', '-H', 'visitor', '-sf', '/bin/true',
+        with open('/tmp/lab.conf', 'w') as f:
+            f.write('send host-name "visitor";\nrequest subnet-mask, routers;\n')
+        print(sh('ip', 'netns', 'exec', space, 'timeout', '40', 'dhclient', '-1', '-d', '-cf', '/tmp/lab.conf', '-sf', '/bin/true',
                  '-lf', '/tmp/lab.leases', '-pf', '/tmp/lab.pid', device, check=False))
     space, router = lab['login']
     for _ in range(2):
