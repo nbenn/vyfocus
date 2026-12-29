@@ -4,7 +4,10 @@
 # On the router:
 #   /config/scripts/commit/post-hooks.d/90-vyfocus   this file, executable
 #   /config/vyfocus/vyfocus.pyz                      from the releases
-#   /config/vyfocus/header                           one line: Authorization: Bearer <token>   (chmod 600)
+#   /config/vyfocus/header                           one line: Authorization: Bearer <token>
+#
+# VyOS runs this without root rights, as a member of the group vyattacfg. So that it can read the token:
+#   sudo chown root:vyattacfg /config/vyfocus/header && sudo chmod 640 /config/vyfocus/header
 #
 # vyfocus shows the router under its host name.
 # `strip` removes the secrets before anything leaves the router.
