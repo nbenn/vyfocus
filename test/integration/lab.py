@@ -35,6 +35,7 @@ LABS = {
         'without': ('interfaces ethernet eth0 address', 'system login user'),
         'replace': {'cHVibGljcHVibGljcHVibGljcHVibGljcHVibGljcHU=': PUBLIC},
         'more': f"""
+            interfaces wireguard wg0 private-key {KEY}
             interfaces ethernet eth0 address 203.0.113.2/25
             firewall zone lab member interface {MANAGEMENT}
             firewall zone lab from local firewall name ALL
@@ -109,7 +110,8 @@ def config(name):
     with open(os.path.join(ROOT, 'examples', lab['example']), encoding='utf-8') as f:
         lines = set_lines(load(f.read()))
     for line in lines:
-        if not line.startswith(lab['without']):
+        # Reading a config removes its secrets, and this one has to be a real key
+        if not line.startswith(lab['without']) and ' private-key ' not in line:
             for old, new in lab['replace'].items():
                 line = line.replace(old, new)
             out.append(line)
@@ -153,7 +155,9 @@ def _expected(known, source, target, protocol, port):
 
 def setup(name):
     """A script for VyOS that loads the config, and notes every line it refuses"""
-    lines = [f"set {line} || echo {shlex.quote(line)} >> /tmp/refused" for line in config(name)]
+    # `set` ends without an error even if it refuses the line
+    lines = [f"set {line} > /tmp/line 2>&1; grep -q failed /tmp/line && echo {shlex.quote(line)} $(cat /tmp/line) >> /tmp/refused"
+             for line in config(name)]
     return '\n'.join(['#!/bin/vbash', 'source /opt/vyatta/etc/functions/script-template', ': > /tmp/refused', 'configure',
                       *lines, "commit > /tmp/commit 2>&1", 'save', 'exit', ''])
 

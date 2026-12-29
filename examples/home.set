@@ -201,6 +201,7 @@ set service dns dynamic name provider server 'ddns.example'
 set service dns dynamic name provider protocol 'dyndns2'
 set service dns dynamic name provider host-name 'gateway.example'
 set service dns dynamic name provider address interface 'eth0'
+set service dns dynamic name provider username 'gateway'
 set service dns dynamic name provider password 'not-a-real-token'
 set service ntp server ntp1.example
 set service ntp server ntp2.example prefer

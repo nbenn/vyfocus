@@ -160,7 +160,10 @@ def main():
             router = Router(args.iso, console_log)
             steps(router, files, data)
         except (pexpect.ExceptionPexpect, RuntimeError) as e:
-            print(f'PROBLEM the router: {str(e).splitlines()[0]}\n\nThe end of console.log:\n')
+            print(f'PROBLEM the router: {str(e).splitlines()[0]}')
+            for name in ('refused', 'commit'):
+                print(f'\n{name}:\n{read(folder, name).strip()}')
+            print('\nThe end of console.log:\n')
             console_log.flush()
             print(re.sub(r'\x1b\[[\d;?]*[A-Za-z]', '', read(folder, 'console.log')).replace('\n\n', '\n')[-4000:])
             return 1
@@ -191,6 +194,8 @@ def steps(router, files, data):
     router.do('sg vyattacfg -c "vbash /tmp/setup.sh"', 900, check=False)
     for name in ('refused', 'commit'):
         router.do(f'curl -s -T /tmp/{name} http://{HOST}:{FILES}/{name}', check=False)
+    if 'failed' in read(os.path.dirname(files), 'commit'):
+        raise RuntimeError('does not accept the config, see the files refused and commit')
     step('Trying connections')
     router.do('sleep 20; sudo python3 /tmp/guest.py traffic', 900)
     step('Changing the config')

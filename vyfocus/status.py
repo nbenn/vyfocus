@@ -7,6 +7,7 @@ A part that is missing could not be read, usually because it isn't configured.
 """
 import functools
 import json
+import os
 import re
 import subprocess
 import time
@@ -64,9 +65,10 @@ def clean(data, shape=None):
 
 
 def run(*command):
-    """Output of a command, None if it fails"""
+    """Output of a command, None if it fails. The task scheduler looks for commands in /usr/bin and /bin only"""
+    paths = {**os.environ, 'PATH': os.environ.get('PATH', '/usr/bin:/bin') + ':/usr/sbin:/sbin'}
     try:
-        done = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=paths)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout if done.returncode == 0 else None
