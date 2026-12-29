@@ -109,7 +109,7 @@ python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" -
 
 ![Start page with two routers](docs/routers.jpg)
 
-`strip` is optional, since the server removes secrets too, but with it they don't leave the machine. This fits into the job that deploys your config, or into a hook on the router: [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) (not tested on a real VyOS yet).
+`strip` is optional, since the server removes secrets too, but with it they don't leave the machine. This fits into the job that deploys your config, or into a hook on the router: [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh).
 
 **Live numbers** come from the exporters that VyOS includes. Your Prometheus has to collect them:
 
@@ -133,7 +133,7 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 
 For whole logs, use Loki or a similar tool.
 
-This follows the source code of VyOS, and for the events the usual messages of OpenSSH, FRR, strongSwan and others. It has **not run on a real VyOS yet**. A part that can't be read is left out.
+This follows the source code of VyOS, and for the events the usual messages of OpenSSH, FRR, strongSwan and others. The integration tests check much of it on a real VyOS, but not containers, OpenVPN, HAProxy, several uplinks, certificates and alerts of Suricata. A part that can't be read is left out.
 
 ## Ask an LLM
 
