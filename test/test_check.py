@@ -66,6 +66,7 @@ class Check(unittest.TestCase):
 
     def test_port_forwarding(self):
         # Without a destination address in the rule, the router forwards the port whatever the address was
+        self.assertEqual(check(OLD, '203.0.113.50', '198.51.100.10', 'tcp', 443)['verdict'], 'drop')  # nothing to translate
         for target in ('203.0.113.2', '192.0.2.10', '198.51.100.20'):
             with self.subTest(target):
                 found = check(OLD, '203.0.113.50', target, 'tcp', 443)

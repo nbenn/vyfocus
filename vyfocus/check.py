@@ -45,7 +45,8 @@ def check(tree, source, destination, protocol='tcp', port=None, forwarded=False)
     notes, other = [note] if note else [], None
     if not a.local and not forwarded:
         rule, target, other = _forward(tree, firewall, packets((firewall.ports.get(inbound, inbound),), ('',)), family)
-        if target:
+        # If the address is the same as before, Linux does not count the connection as translated
+        if target and (target[0], target[1] or port) != (str(destination), port):
             address, new_port = target
             found = check(tree, str(source), address, protocol, new_port or port, forwarded=True)
             found['notes'].insert(0, f'port forwarding (destination NAT rule {rule}) sends connections to {destination} on to '
