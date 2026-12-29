@@ -3,15 +3,15 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 from test.fake_router import router
-from test.helpers import ZONES, config, rules
+from test.helpers import ZONES, config, entries, numbers, rules
 from vyfocus.check import check, locate
 from vyfocus.config import ConfigError, load_file
 from vyfocus.firewall import Firewall
 from vyfocus.model import build
-from vyfocus.status import collect
 from vyfocus.store import Routers
 
 try:
@@ -154,7 +154,9 @@ class Assistant(unittest.TestCase):
             routers.add('gateway', OLD)
             nothing, = self.ask(assistant.Stored(routers), ('recent_events', {}))
             self.assertIn('not sent any events', nothing.content[0].text)
-            routers.get('gateway').set_status(collect(router(build(OLD), hours=72)))
+            run = router(build(OLD), hours=72)
+            routers.get('gateway').set_status(numbers(run))
+            routers.get('gateway').add_events(entries(run, int(time.time()), 72))
             everything, bad = self.ask(assistant.Stored(routers), ('recent_events', {'days': 7}),
                                        ('recent_events', {'only_problems': True}))
             self.assertIn('admin logged in from 192.0.2.11', everything.content[0].text)

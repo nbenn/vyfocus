@@ -4,11 +4,14 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 
 from . import device, events, services
 from .config import ConfigError, strip
-from .status import EVENTS
+
+
+LOCK = threading.Lock()  # numbers and events of a router may arrive at the same time
 
 
 class Routers:
@@ -53,21 +56,33 @@ class Store:
         return [{'id': n, 'time': int(n[:10])} for n in names]
 
     def set_status(self, status):
-        """Only the newest one is kept, but events for some days"""
+        """What the router is doing. Only the newest one is kept, but what has changed becomes an event"""
         now = time.time()
-        noticed = services.changes(self._newest(), self.status(), status, now)
-        if noticed or any(part in status for part in EVENTS):
-            self._write('events.json',
-                        events.merge(self._read('events.json'), status, status.get('leases', []), now, noticed))
-        self._write('status.json', {'time': int(now), **{k: v for k, v in status.items() if k not in EVENTS}})
+        with LOCK:
+            noticed = services.changes(self._newest(), self.status(), status, now)
+            old = self._read('events.json')
+            new = events.notice(old, status.get('leases', []), noticed, now)
+            if new != old:
+                self._write('events.json', new)
+            self._write('status.json', {'time': int(now), **status})
+
+    def add_events(self, entries):
+        """entries: from receive.events"""
+        with LOCK:
+            self._write('events.json', events.add(self._read('events.json'), entries, time.time()))
+
+    def blocked(self):
+        """Every kind of blocked packet that is kept, by hour"""
+        return (self._read('events.json') or {}).get('blocked', [])
 
     def status(self):
         return self._read('status.json')
 
     def events(self, days=1):
         """See events.summary; None if the router has never sent any"""
-        log = self._read('events.json')
-        return log and events.summary(log, self._newest(), (self.status() or {}).get('leases', []), days, time.time())
+        log, status = self._read('events.json'), self.status() or {}
+        return log and events.summary({**log, 'time': max(log['time'], status.get('time', 0))}, self._newest(),
+                                      status.get('leases', []), days, time.time())
 
     def services(self):
         return services.health(self._newest(), self.status())

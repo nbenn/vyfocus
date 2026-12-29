@@ -11,7 +11,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **Search** in the whole config. An IPv4 address also finds the networks and ranges it is in.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
-- **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, disk.
+- **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, processor, memory, disk.
 - **What has happened there**: blocked packets and the rule behind each, logins, config changes, connections going up and down, new devices, failed services.
 - **Service health**: every service in the config, and whether it works, with a few numbers: DNS, DHCP ranges, time, VPNs, BGP, OSPF and BFD neighbours, HAProxy, certificates, containers and more. It also tells when a change of the config is not saved.
 - **Devices**: for each one what it may reach, what may reach it, port forwarding to it, and what was blocked.
@@ -75,7 +75,7 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 
 | Variable | |
 |---|---|
-| `VYFOCUS_TOKEN` | needed to send configs; without it, uploads are off |
+| `VYFOCUS_TOKEN` | needed to send anything to vyfocus; without it, uploads are off |
 | `VYFOCUS_MCP_TOKEN` | needed for LLMs to ask at `/mcp`; without it, that is off |
 | `VYFOCUS_PROMETHEUS` | address of a Prometheus, for the live numbers (optional) |
 | `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="{router}"`; `{router}` becomes the name of the router |
@@ -95,43 +95,102 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 
    A login lasts 12 hours. Somebody who loses access at the provider can still read until then; a new client secret ends all logins at once.
 
-2. The proxy in front asks, as it may do for your other pages. Then leave out `/api/config/`, `/api/status/` and `/mcp`, which have their own tokens: routers and LLMs can't log in.
+2. The proxy in front asks, as it may do for your other pages. Then leave out `/api/config/`, `/metrics/job/`, `/loki/api/v1/push` and `/mcp`, which have their own tokens: routers and LLMs can't log in.
 
 Everybody who gets in sees all routers.
 
-**Send it a config** whenever it changes, under a name for the router (here `gateway`). Unchanged configs are not stored again.
+**Send it a config.** The exporter in the next chapter does that. Without it, send the config whenever it changes, under a name for the router (here `gateway`), for example from the job that deploys it. Unchanged configs are not stored again.
 
 ```bash
 python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" --data-binary @- https://vyfocus.home.example/api/config/gateway
 ```
 
+`strip` is optional, since the server removes secrets too, but with it they don't leave the machine.
+
 **Several routers**: send each config under its own name. A new name needs no setup; to remove a router, delete its folder in `/data`. For the live numbers, use the same names as in the labels of your Prometheus. Each router is looked at on its own: vyfocus doesn't follow traffic from one router to the next.
 
 ![Start page with two routers](docs/routers.jpg)
 
-`strip` is optional, since the server removes secrets too, but with it they don't leave the machine. This fits into the job that deploys your config, or into a hook on the router: [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh).
-
-**Live numbers** come from the exporters that VyOS includes. Your Prometheus has to collect them:
+**Live numbers and graphs** of traffic, load and connections come from the exporters that VyOS includes, by way of your Prometheus:
 
 ```
 set service monitoring prometheus node-exporter listen-address 192.0.2.1
 set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 ```
 
-**What the router is doing**, and whether its services work, is not in those exporters, so the router sends it itself: `vyfocus.pyz status` collects it with the scripts behind the `show` commands and `nft`, and [deploy/vyos-status.sh](deploy/vyos-status.sh) sends it every few minutes. vyfocus never logs in to the router. The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
+## The exporter
 
-**Events** come with the same report. The router reads its own journal and sends sentences such as "failed login as admin from 203.0.113.99" and the addresses and ports of blocked packets, never lines of the log. vyfocus keeps them for 7 days.
+`vyfocus-exporter.pyz` runs on the router once a minute. It is one file from the [releases](https://github.com/nbenn/vyfocus/releases), and only reads. It sends
 
+- the **config** without its secrets, after each commit, and again if vyfocus missed it,
+- **numbers**, with the scripts behind the `show` commands and `nft`: rule counters, leases, VPNs, services, processor, memory, disk and more,
+- **events**, from the journal of the router: sentences such as "failed login as admin from 203.0.113.99" and the addresses and ports of blocked packets, never lines of the log.
+
+It uses the formats of Prometheus and Loki, so the same data can go to vyfocus, to your Grafana, or to both:
+
+```
+                     ┌─ all three ─────────────────────> vyfocus
+router ── exporter ──┤
+                     ├─ numbers ─> node-exporter ─> Prometheus ─┐
+                     └─ events ───────────────────> Loki ───────┴─> Grafana
+```
+
+vyfocus needs neither Prometheus nor Loki. It keeps the newest numbers and the events of 7 days itself. If vyfocus or Loki can't be reached, the exporter sends the events later, for up to 7 days and as far back as the journal of the router goes.
+
+**Set it up** on the router. Put the file at `/config/vyfocus/vyfocus-exporter.pyz` and make it executable, and write `/config/vyfocus/exporter.toml`:
+
+```toml
+# name = "gateway"         # otherwise the host name
+
+[vyfocus]
+url = "https://vyfocus.home.example"
+token = "..."              # VYFOCUS_TOKEN
+
+# [loki]                   # optional
+# url = "https://loki.home.example"
+# user = "..."             # or token, or neither
+# password = "..."
+# tenant = "..."
+```
+
+The file has a token in it, so only root and the group of the commit hook should read it:
+
+```bash
+sudo chown root:vyattacfg /config/vyfocus/exporter.toml && sudo chmod 640 /config/vyfocus/exporter.toml
+```
+
+`sudo /config/vyfocus/vyfocus-exporter.pyz show` prints what it would send. Then let the task scheduler run it:
+
+```
+set system task-scheduler task vyfocus executable path /config/vyfocus/vyfocus-exporter.pyz
+set system task-scheduler task vyfocus interval 1m
+```
+
+Problems are in `journalctl -t vyfocus-exporter`. With [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) as commit hook, a new config arrives at once instead of within a minute.
+
+**For Prometheus**, let node-exporter pick up the numbers. The names of devices and their addresses are left out there, only vyfocus gets them.
+
+```
+set service monitoring prometheus node-exporter collectors textfile
+```
+
+The names of the metrics are those of [vyos-exporter](https://github.com/shedrachokonofua/vyos-exporter) where it has the same ones. `vyos_exporter_last_run_cpu_seconds` tells what a run costs.
+
+**Other senders** work too: vyfocus takes numbers like a Pushgateway (`PUT /metrics/job/<job>/instance/<router>`) and events like Loki (`POST /loki/api/v1/push`, only as JSON, with the labels `host`, `kind` and `level`). It is not a database for them, so Grafana can't read from it.
+
+Good to know:
+
+- The rule counters start again at 0 with every change of the firewall, so "no packets yet" is a hint, not a proof that a rule is useless.
 - VyOS only logs blocked packets if the rule has `log` or the rule set has `default-log`. The page lists the places that don't.
 - Accepted connections are left out, even if they are logged.
-- For each hour, the 100 most frequent kinds of blocked packets have details; the chart counts all of them, up to 50,000 lines of the log in one report.
+- For each hour, the 100 most frequent kinds of blocked packets have details; the chart counts all of them, up to 50,000 lines of the log in one hour.
 - A device is new if its MAC address had no DHCP lease before. Phones that change their address show up again.
 - Anyone who can open the page sees who logged in and which device was blocked where.
-- Many services log little. So vyfocus also compares each report with the one before and notes what changed: a WireGuard peer that connects or goes quiet (no contact for 5 minutes, which is normal for an idle one), a HAProxy server that is down, an address range that is nearly full.
+- Many services log little. So vyfocus also compares the numbers with those before and notes what changed: a WireGuard peer that connects or goes quiet (no contact for 5 minutes, which is normal for an idle one), a HAProxy server that is down, an address range that is nearly full.
 - Alerts come from the EVE log of Suricata, 100 kinds per hour, the most severe first. Only the name of the alert, the addresses and the service leave the router. If Suricata listens on the interface to the internet, it sees the address of the router instead of the device, so let it listen on the inner ones. It has no rules until you run `update suricata` on the router.
 - Whatever else a program logs as an error is counted by program, without the text.
 
-For whole logs, use Loki or a similar tool.
+For whole logs, `system syslog remote` of VyOS sends them to Loki or a similar tool.
 
 This follows the source code of VyOS, and for the events the usual messages of OpenSSH, FRR, strongSwan and others. The integration tests check much of it on a real VyOS, but not containers, OpenVPN, HAProxy, several uplinks, certificates and alerts of Suricata. A part that can't be read is left out.
 
@@ -169,7 +228,7 @@ claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --heade
 python3 -m unittest discover -s test -t .
 ```
 
-These tests use invented answers of a router. The workflow [Integration](.github/workflows/integration.yml) boots the newest nightly image of VyOS in a virtual machine instead, loads the example configs, and lets invented devices try about a thousand connections, to compare what the firewall does with what vyfocus says. It also checks the scripts in `deploy/`, the status and the events. It runs every week and after changes, and keeps every answer of VyOS as an artifact. With Linux, KVM and QEMU it also runs on your computer: `python3 -m test.integration.run vyos.iso home`.
+These tests use invented answers of a router. The workflow [Integration](.github/workflows/integration.yml) boots the newest nightly image of VyOS in a virtual machine instead, loads the example configs, and lets invented devices try about a thousand connections, to compare what the firewall does with what vyfocus says. It also checks the exporter with a real Prometheus and Loki: its numbers and events, what happens if vyfocus is down for a while, whether node-exporter accepts the file, and how much CPU time a run takes. It runs every week and after changes, and keeps every answer of VyOS as an artifact. With Linux, KVM, QEMU and Docker it also runs on your computer: `python3 -m test.integration.run vyos.iso home`. A quicker test, `python3 -m unittest test.integration.stack_test`, uses Prometheus, Loki and node-exporter with an invented router. It runs on every push.
 
 The core uses only the Python standard library; the server needs `pip install -e '.[test]'`. The web page is in `frontend/`. To work on it, start a Prometheus with invented numbers and the server, and then Vite:
 
@@ -181,17 +240,17 @@ python3 -m test.fake_prometheus
 VYFOCUS_TOKEN=dev VYFOCUS_PROMETHEUS=http://127.0.0.1:9099 VYFOCUS_PROMETHEUS_LABELS='node="{router}"' vyfocus serve
 ```
 
-This sends an invented status for an example config, with events of three days:
+This plays a router with an example config, and sends its config, numbers and the events of three days:
 
 ```bash
-python3 -m test.fake_router examples/home.set | curl -H 'Authorization: Bearer dev' --data-binary @- http://127.0.0.1:8080/api/status/gateway
+python3 -m test.fake_router examples/home.set http://127.0.0.1:8080 dev
 ```
 
 ```bash
 cd frontend && npm ci && npm run dev
 ```
 
-`npm run build` writes the page to `vyfocus/web/`, where the report and the server take it from. `scripts/build.sh` builds `vyfocus.pyz`.
+`npm run build` writes the page to `vyfocus/web/`, where the report and the server take it from. `scripts/build.sh` builds the files of a release in `dist/`: `vyfocus.pyz`, the exporter and the Python package.
 
 ## Licence and credits
 

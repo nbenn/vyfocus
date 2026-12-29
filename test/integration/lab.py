@@ -3,6 +3,7 @@
 A lab is an example config with a few changes, so that VyOS accepts it and there is something to see. Every port of the
 router has a second one on the same cable, behind which the invented devices live, see guest.py.
 """
+import collections
 import ipaddress
 import os
 import shlex
@@ -10,6 +11,7 @@ import shlex
 from vyfocus.check import check
 from vyfocus.config import ConfigError, load, set_lines, strip
 from vyfocus.services import health
+from vyfocus.stats import SINGLE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOST = '10.0.2.2'  # the computer that runs QEMU, as the router sees it
@@ -17,6 +19,15 @@ FILES, SERVER = 8098, 8099
 TOKEN = 'integration-test'
 MANAGEMENT = 'eth4'
 COMMENT = 'integration test'
+SETTINGS = f'''
+[vyfocus]
+url = "http://{HOST}:{SERVER}"
+token = "{TOKEN}"
+
+[loki]
+url = "http://{HOST}:3100"
+'''
+MOST_CPU = 5  # seconds for one run of the exporter
 TCP, UDP = (22, 25, 53, 80, 443, 445, 12345), (123, 12345, 51820)
 # The example keys of RFC 7748, chapter 6.1: of a device, and of the router
 KEY, PUBLIC = 'dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=', 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo='
@@ -25,21 +36,24 @@ ROUTER_KEY = 'XasIfmJKikt54X+Lg4AO5m87sSkmGLb9HC+LJ/+I4Os='
 COMMON = f"""
 interfaces ethernet {MANAGEMENT} address dhcp
 system config-management commit-revisions 20
-system task-scheduler task vyfocus executable path /config/scripts/vyfocus-status
+system task-scheduler task vyfocus executable path /config/vyfocus/vyfocus-exporter.pyz
 system task-scheduler task vyfocus interval 1m
+service monitoring prometheus node-exporter collectors textfile
+service monitoring prometheus frr-exporter
 """
 
 LABS = {
     'home': {
         'example': 'home.set',
         # No DHCP server on that side; and no account with an invented password hash, which VyOS refuses
-        'without': ('interfaces ethernet eth0 address', 'system login user'),
+        'without': ('interfaces ethernet eth0 address', 'system login user', 'service monitoring prometheus node-exporter listen-address'),
         'replace': {'cHVibGljcHVibGljcHVibGljcHVibGljcHVibGljcHU=': PUBLIC},
         'more': f"""
             interfaces wireguard wg0 private-key {ROUTER_KEY}
             interfaces ethernet eth0 address 203.0.113.2/25
             firewall zone lab member interface {MANAGEMENT}
             firewall zone lab from local firewall name ALL
+            firewall zone local from lab firewall name ALL
             firewall ipv4 name THINGS-LAN default-log
             firewall ipv4 name THINGS-WAN default-log
             firewall ipv4 name WAN-LOCAL default-log
@@ -65,6 +79,7 @@ LABS = {
             'neighbors': lambda x: {(e['protocol'], e['address'], e['up']) for e in x} == {
                 ('BGP', '198.51.100.11', False), ('BGP', '198.51.100.12', False)},
         },
+        'bgp': {'198.51.100.11': 0, '198.51.100.12': 0},
         'blocked': {'source': '192.0.2.70', 'target': '192.0.2.10', 'ruleset': 'THINGS-LAN', 'rule': 'default', 'in': 'eth1.20',
                     'out': 'eth1', 'protocol': 'tcp', 'port': '445'},
     },
@@ -80,6 +95,8 @@ LABS = {
             vpn ipsec authentication psk warehouse id 203.0.113.77
             vpn ipsec authentication psk warehouse secret invented
             firewall ipv4 forward filter default-log
+            firewall ipv4 input filter rule 90 action accept
+            firewall ipv4 input filter rule 90 inbound-interface name {MANAGEMENT}
         """,
         'networks': {
             'wan': ('eth0', None, '203.0.113.10/24', ['203.0.113.50']),
@@ -88,11 +105,12 @@ LABS = {
             'guests': ('eth3', None, '192.0.2.129/26', ['192.0.2.150']),
         },
         'login': ('office', '192.0.2.1'),
+        'reads': '/var/log/suricata',  # the log with the alerts
         'status': {
             'vrrp': lambda x: [(e['group'], e['state']) for e in x] == [('OFFICE', 'master')],
             'ipsec': lambda x: len(x) == 1 and not x[0]['up'],
             'lists': lambda x: [(e['name'], e['entries']) for e in x] == [('BADHOSTS', 2)] and x[0]['updated'] > 0,
-            'suricata': lambda x: x['rules'] >= 0, 'alerts': lambda x: isinstance(x, list),
+            'suricata': lambda x: x['rules'] >= 0,
         },
         'blocked': {'source': '192.0.2.150', 'target': '192.0.2.20', 'ruleset': 'forward filter', 'rule': 'default',
                     'in': 'eth3', 'out': 'eth1', 'protocol': 'tcp', 'port': '445'},
@@ -100,7 +118,8 @@ LABS = {
 }
 LIST = '203.0.113.66\n2001:db8:bad::/48\n# invented\n'
 EVERYWHERE = {'version': bool, 'uptime': lambda x: x > 0, 'units': lambda x: any(u['unit'] == 'ssh.service' for u in x),
-              'rules': lambda x: any(r['packets'] for r in x), 'clock': lambda x: 'good' in x, 'unsaved': lambda x: x > 0}
+              'rules': lambda x: any(r['packets'] for r in x), 'clock': lambda x: 'good' in x, 'memory': lambda x: 0 < x['available'] < x['total'],
+              'load': lambda x: x >= 0, 'cores': lambda x: x == 2, 'disk': lambda x: x['size'] > x['used'], 'unsaved': lambda x: x > 0}
 
 
 def config(name):
@@ -179,7 +198,7 @@ class Findings(list):
 
 
 def judge(name, results, store, now):
-    """results: from guest.py. store: what vyfocus has got from the router. -> Findings"""
+    """results: from guest.py and run.py. store: what vyfocus has got from the router. -> Findings"""
     out, lab = Findings(), LABS[name]
     out.expect(not results['refused'], f"VyOS accepts every line of the config{_list(results['refused'])}")
     versions = store.versions() if store else []
@@ -189,7 +208,7 @@ def judge(name, results, store, now):
     sent = store.load(versions[0]['id'])
     missing = set(set_lines(strip(tree(name)))) - set(set_lines(sent))
     out.expect(not missing, f'the config arrives as it was entered{_list(missing)}')
-    out.expect('added' in sent.get('system', {}).get('static-host-mapping', {}).get('host-name', {}), 'so does a later change')
+    out.expect('added' in sent.get('system', {}).get('static-host-mapping', {}).get('host-name', {}), 'the exporter sends a change again that vyfocus has missed')
 
     tried = [r for r in results['probes'] if r['got'] != 'unknown']
     wrong = [f"{r['protocol']} {r['port'] or ''} {r['source']} -> {r['target']}: vyfocus says {r['expected']}, VyOS does {r['got']}"
@@ -199,25 +218,37 @@ def judge(name, results, store, now):
     out.expect(not wrong, f'the firewall does what vyfocus says{_list(wrong)}')
 
     status, log = store.status(), store.events(1)
-    out.expect(status, 'the task scheduler has sent the status')
+    out.expect(status, 'the task scheduler has sent the numbers')
     if not status or not log:
         return out
-    parts = {**status, 'alerts': results['status'].get('alerts')}
     for part, fine in {**EVERYWHERE, **lab['status']}.items():
-        found = parts.get(part)
+        found = status.get(part)
         try:
             good = found is not None and fine(found)
         except (KeyError, TypeError, IndexError):
             good = False
-        out.expect(good, f'status, {part}' + ('' if good else f': {str(found)[:300]}'))
+        out.expect(good, f'numbers, {part}' + ('' if good else f': {str(found)[:300]}'))
     unknown = [h['name'] for h in health(sent, status, now) if h['state'] == 'unknown']
     out.expect(not unknown, f'there is something to say about every service{_list(unknown)}')
 
-    texts = [e['text'] for e in log['events']]
-    for part in ('no such user', f': {COMMENT}', 'the router started'):
-        out.expect(any(part in t for t in texts), f'event "{part.strip(": ")}"')
-    out.expect(any(lab['blocked'].items() <= b.items() for b in results['status'].get('blocked', [])),
-               'a blocked packet is in the events, with the right rule set')
+    # The change of the config was made while vyfocus was down
+    for place, texts in (('vyfocus', [e['text'] for e in log['events']]), ('Loki', [e[3] for e in results['loki']])):
+        for part in ('no such user', f': {COMMENT}', 'the router started'):
+            out.expect(any(part in t for t in texts), f'{place} has the event "{part.strip(": ")}"')
+    out.expect(any(lab['blocked'].items() <= b.items() for b in store.blocked()), 'and a blocked packet, with the right rule set')
+    twice = [e for e, n in collections.Counter(tuple(e) for e in results['loki'] if e[1] != 'blocked').items() if n > 1]
+    out.expect(not twice, f'Loki gets every event once{_list(map(str, twice))}')
+    out.expect(lab.get('reads', '') in ' '.join(results['asked']), 'the exporter finds the log of Suricata, if there is one')
+
+    found = results['prometheus']
+    out.expect(found.get('error') == '0' and found.get('version') == status.get('version'),
+               f'Prometheus gets the numbers from node-exporter: {found}')
+    live = results['stats']
+    missing = [k for k in SINGLE if live.get(k) is None] + [k for k in ('rx', 'tx', 'link') if 'eth0' not in live.get(k, {})]
+    out.expect(not missing, f'vyfocus gets all live numbers from Prometheus{_list(missing)}')
+    out.expect(live.get('bgp_up') == lab.get('bgp', {}), f"and the state of BGP: {live.get('bgp_up')}")
+    cost = results['cost']
+    out.expect(cost.get('cpu', 99) < MOST_CPU, f"one run of the exporter takes {cost.get('cpu')} s of CPU time, {cost.get('seconds')} s in all")
     return out
 
 

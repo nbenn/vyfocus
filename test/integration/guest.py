@@ -1,7 +1,7 @@
 """Runs inside VyOS, as root: plays the devices around the router, and tries who reaches whom.
 
     guest.py traffic   makes the devices, tries all connections, asks for an address, fails to log in
-    guest.py status    collects the status once more, with every answer of VyOS, to see why something is missing
+    guest.py status    runs the exporter by hand: how long it takes, and every answer of VyOS, to see why something is missing
 
 The devices are network namespaces of Linux on the second port of each cable. For the router they are other computers.
 """
@@ -206,18 +206,29 @@ def traffic(lab):
 
 
 def status(lab):
-    sys.path.insert(0, '/config/vyfocus/vyfocus.pyz')
-    from vyfocus import status as real
+    exporter = '/config/vyfocus/vyfocus-exporter.pyz'
+    cost = []
+    for _ in range(3):
+        before, start = os.times(), time.time()
+        sh(exporter, check=False)
+        after = os.times()
+        cost.append({'cpu': round(sum(after[2:4]) - sum(before[2:4]), 2), 'seconds': round(time.time() - start, 2)})
+    send(lab['files'], 'cost.json', sorted(cost, key=lambda c: c['cpu'])[1])
+    sys.path.insert(0, exporter)
+    from vyfocus.exporter import journal, numbers
     answers = {}
 
     def run(*command):
         start = time.time()
-        answer = real.run(*command)
+        answer = numbers.run(*command)
         answers[' '.join(command)[:300]] = {'seconds': round(time.time() - start, 2), 'answer': answer and answer[:200_000]}
         return answer
-    send(lab['files'], 'status.json', real.collect(run))
+    now = int(time.time())
+    send(lab['files'], 'numbers.json', numbers.collect(run))
+    send(lab['files'], 'events.json', journal.collect(run, now - 3600, now))
     send(lab['files'], 'answers.json', answers)
-    for name, command in {'vyfocus.log': 'journalctl -t vyfocus', 'journal.log': 'journalctl -b -n 5000',
+    for name, command in {'exporter.log': 'journalctl -t vyfocus-exporter', 'journal.log': 'journalctl -b -n 5000',
+                          'vyos.prom': 'cat /run/node_exporter/collector/vyos.prom',
                           'nft.log': 'nft list ruleset', 'units.log': 'systemctl list-units --all --no-pager --plain'}.items():
         send(lab['files'], name, sh(*command.split(), check=False))
 

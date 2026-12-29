@@ -5,19 +5,20 @@ import unittest
 from unittest import mock
 
 from test.fake_router import router
-from test.helpers import config
+from test.helpers import config, entries, numbers
 from vyfocus.config import load_file
-from vyfocus.events import HOUR, KEEP, blocked_packet, message, merge, summary
+from vyfocus.events import HOUR, KEEP, add, notice, summary
+from vyfocus.exporter import journal
+from vyfocus.exporter.journal import blocked_packet, message
 from vyfocus.model import build
-from vyfocus.status import collect
 from vyfocus.store import Routers
 
 HOME, PLAIN = (load_file(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'examples', n)) for n in ('home.set', 'no-zones.set'))
 NOW = 1_800_000_000 + 1800  # half past
 
 
-def report(now=NOW, **more):
-    return collect(router(build(HOME), now, **more), now)
+def sent(tree=HOME, hours=2):
+    return entries(router(build(tree), NOW, hours=hours), NOW, hours)
 
 
 def texts(entries):
@@ -44,18 +45,14 @@ class Router(unittest.TestCase):
             self.assertIsNone(blocked_packet(other))
 
     def test_alerts(self):
-        found = collect(router(build(PLAIN), NOW), NOW)
+        found = add(None, sent(PLAIN), NOW)
         self.assertEqual({(a['name'].split()[1], a['severity'], a['port'], a['count']) for a in found['alerts']}, {
             ('SCAN', 2, '1433', 1), ('MALWARE', 1, '443', 1), ('INFO', 3, '53', 1), ('STREAM', 3, '443', 1)})
         self.assertNotIn('private', json.dumps(found))
-        self.assertNotIn('alerts', report())  # there is no Suricata
-        log = merge(merge(None, found, [], NOW), found, [], NOW)
-        shown = summary(log, PLAIN, [{'address': '192.0.2.150', 'name': 'camera'}], 1, NOW)['alerts']
+        self.assertEqual(add(None, sent(), NOW)['alerts'], [])  # there is no Suricata
+        shown = summary(found, PLAIN, [{'address': '192.0.2.150', 'name': 'camera'}], 1, NOW)['alerts']
         self.assertEqual([(a['severity'], a['source']['name'], a['service'], a['count']) for a in shown[:2]],
                          [(1, 'camera', 'tcp 443', 2), (2, 'camera', 'tcp 1433', 1)])
-        old = merge(None, report(), [], NOW)
-        del old['alerts']  # written by an earlier version
-        self.assertEqual(summary(old, HOME, [], 1, NOW)['alerts'], [])
 
     def test_alerts_in_the_journal(self):
         line = json.dumps({'timestamp': '2027-01-15T09:05:00.000000+0100', 'event_type': 'alert', 'src_ip': '2001:0db8:0000:0000:0000:0000:0000:0007',
@@ -65,10 +62,12 @@ class Router(unittest.TestCase):
             if command[0] == 'cat' and 'suricata' in command[1]:
                 return '  - eve-log:\n      filetype: syslog #x\n      filename: eve.json\n'
             if 'suricata.service' in command:
-                return ''.join(json.dumps({'MESSAGE': m, '__REALTIME_TIMESTAMP': '1'}) + '\n' for m in (line, 'x', '{"a": 1}'))
-            return None
-        found, = collect(run, NOW)['alerts']
-        self.assertEqual((found['source'], found['port'], found['category']), ('2001:db8::7', '', ''))
+                return ''.join(json.dumps({'MESSAGE': m, '__REALTIME_TIMESTAMP': f'{NOW}000000'}) + '\n' for m in (line, 'x', '{"a": 1}'))
+            return ''
+        moment = 1_800_000_300  # of the alert itself
+        (_, labels, text), = journal.collect(run, moment - 60, moment + 60)
+        found = json.loads(text)
+        self.assertEqual((labels['kind'], found['source'], found['port'], found['category']), ('alert', '2001:db8::7', '', ''))
 
     def test_messages(self):
         for unit, text, expected in (
@@ -83,59 +82,57 @@ class Router(unittest.TestCase):
                 ('cron.service', 'Accepted publickey for kim from 192.0.2.9 port 50', None)):
             with self.subTest(text):
                 found = message(unit, text)
-                self.assertEqual(found and found['text'], expected)
+                self.assertEqual(found and found[2], expected)
 
-    def test_report(self):
-        found = report()
+    def test_collect(self):
+        found = add(None, sent(), NOW)
         self.assertEqual(set(texts(found['events'])), {
             'admin logged in from 192.0.2.11', 'failed login from 203.0.113.99, no such user',
             'failed login as admin from 203.0.113.99', '203.0.113.99 shut out after attacks on SSH',
             'OSPF neighbour 192.0.2.250 on eth1 down', 'IPsec connection warehouse up', 'VRRP group OFFICE is now master',
-            'eth2: cable or link lost', 'admin changed the config (cli): let the scanner in', 'admin changed the config (cli)',
-            'the router started', 'snmpd has logged errors', 'dhclient has logged errors'})
+            'eth2: cable or link lost', 'admin changed the config (cli): let the scanner in',
+            'snmpd has logged errors', 'dhclient has logged errors'})
         self.assertEqual(sum(h['count'] for h in found['hours']), sum(b['count'] for b in found['blocked']))
         for secret in ('private', 'hunter2'):
-            self.assertNotIn(secret, json.dumps(found))
+            self.assertNotIn(secret, json.dumps(sent()))
+
+    def test_spans_fit_together(self):
+        run = router(build(HOME), NOW, hours=5)
+        whole = journal.collect(run, NOW - 5 * HOUR, NOW)
+        parts = [e for i in range(10) for e in journal.collect(run, NOW - 5 * HOUR + i * 1800, NOW - 5 * HOUR + (i + 1) * 1800)]
+        self.assertEqual(parts, whole)
 
     def test_without_journal(self):
-        found = collect(lambda *c: None if c[0] == 'journalctl' else router(build(HOME), NOW)(*c), NOW)
-        self.assertNotIn('blocked', found)
-        self.assertNotIn('events', found)
+        with self.assertRaises(OSError):  # otherwise it would count as sent
+            journal.collect(lambda *c: None, NOW - 60, NOW)
 
 
 class Server(unittest.TestCase):
-    def test_same_report_twice(self):
-        found = report()
-        once = merge(None, found, found['leases'], NOW)
-        twice = merge(once, found, found['leases'], NOW)
-        self.assertEqual(once, twice)
-
-    def test_after_a_restart(self):
-        """The journal starts again and has less than before"""
-        found = report()
-        log = merge(None, found, [], NOW)
-        self.assertEqual(merge(log, {'hours': [], 'blocked': [], 'events': []}, [], NOW)['hours'], log['hours'])
-        less = [{**h, 'count': 1} for h in found['hours']]
-        self.assertEqual(sum(h['count'] for h in merge(log, {'hours': less}, [], NOW)['hours']),
-                         sum(h['count'] for h in log['hours']))
+    def test_twice(self):
+        found = sent()
+        once = add(None, found, NOW)
+        self.assertEqual(add(once, found, NOW), once)
+        half = add(None, found[:len(found) // 2], NOW)  # as if there was no answer
+        self.assertEqual(add(half, found, NOW)['hours'], once['hours'])
 
     def test_old_ones_go(self):
-        found = report(hours=72)
-        log = merge(None, found, [], NOW)
-        self.assertEqual(merge(log, {}, [], NOW + KEEP + 73 * HOUR)['blocked'], [])
+        log = add(None, sent(hours=72), NOW)
+        self.assertEqual(add(log, [], NOW + KEEP + HOUR)['blocked'], [])
+        self.assertEqual(add(None, sent(), NOW + KEEP + 3 * HOUR)['hours'], [])
 
     def test_new_devices(self):
         lease = {'address': '192.0.2.30', 'mac': '02:00:5e:00:53:01', 'name': 'tablet'}
-        log = merge(None, {}, [lease], NOW)
+        log = notice(None, [lease], [], NOW)
         self.assertEqual(log['events'], [])
-        log = merge(log, {}, [lease, {**lease, 'mac': '02:00:5e:00:53:02', 'name': ''}], NOW)
+        log = notice(log, [lease, {**lease, 'mac': '02:00:5e:00:53:02', 'name': ''}], [], NOW)
         self.assertEqual(texts(log['events']), ['new device without a name (02:00:5e:00:53:02) got 192.0.2.30'])
-        self.assertEqual(merge(log, {}, [], NOW)['devices'], log['devices'])  # it may come back
+        log = add(log, sent(), NOW)
+        self.assertEqual(notice(log, [], [], NOW)['devices'], log['devices'])  # it may come back
 
     def test_summary(self):
-        found = report(hours=72)
-        log = merge(None, found, [], NOW)
-        day, week = (summary(log, HOME, found['leases'], d, NOW) for d in (1, 7))
+        log = add(None, sent(hours=72), NOW)
+        leases = numbers(router(build(HOME), NOW))['leases']
+        day, week = (summary(log, HOME, leases, d, NOW) for d in (1, 7))
         self.assertEqual(len(day['hours']), 24)
         self.assertGreater(len(week['hours']), 70)
         self.assertEqual({s['source']['text'][:10] for s in day['blocked']['sources']}, {'203.0.113.'})
@@ -159,6 +156,6 @@ class Server(unittest.TestCase):
             routers.add('gateway', HOME)
             store = routers.get('gateway')
             self.assertIsNone(store.events())
-            store.set_status(report())
-            self.assertNotIn('blocked', store.status())
+            store.add_events(sent())
+            store.set_status(numbers(router(build(HOME), NOW)))
             self.assertGreater(len(store.events(7)['events']), 5)

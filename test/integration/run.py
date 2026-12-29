@@ -2,7 +2,7 @@
 
     python3 -m test.integration.run vyos.iso home
 
-Needs QEMU, vyfocus.pyz (scripts/build.sh), and the packages of `.[test]` and pexpect. The ISO is only started, not
+Needs QEMU, Docker, dist/vyfocus-exporter.pyz (scripts/build.sh), and the packages of `.[test]` and pexpect. The ISO is only started, not
 installed, and nothing of the router is kept. Everything it said ends up in the folder integration-<lab>.
 """
 import argparse
@@ -21,10 +21,13 @@ import pexpect
 
 from test.integration import lab as labs
 from test.integration.lab import FILES, HOST, LABS, MANAGEMENT, ROOT, SERVER, TOKEN
+from test.integration.stack import PROMETHEUS_URL, Stack
+from vyfocus.stats import Prometheus, StatsError
 from vyfocus.store import Routers
 
 PROMPT = r'vyos@[\w-]+:\S*\$ '
 PORTS = ('eth0', 'eth1', 'eth2', 'eth3')
+EXPORTERS = {'node': (19100, 9100), 'frr': (19342, 9342)}  # name: port on this computer, on the router
 
 
 def mac(number):
@@ -44,7 +47,8 @@ def qemu(iso):
         return ['-device', f'virtio-net-pci,netdev={net},mac={mac(number)},romfile=,bus=pci.0,addr={number + 4:#x}']
     for i in range(len(PORTS)):
         out += ['-netdev', f'hubport,id=router{i},hubid={i}', *card(f'router{i}', i)]
-    out += ['-netdev', 'user,id=management', *card('management', 4)]
+    forward = ''.join(f',hostfwd=tcp:127.0.0.1:{here}-:{there}' for here, there in EXPORTERS.values())
+    out += ['-netdev', 'user,id=management' + forward, *card('management', 4)]
     for i in range(len(PORTS)):
         out += ['-netdev', f'hubport,id=device{i},hubid={i}', *card(f'device{i}', 5 + i)]
     return out, 1 if kvm else 15
@@ -64,21 +68,33 @@ class Files(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class Server:
+    """vyfocus itself"""
+
+    def __init__(self, folder):
+        self.log, self.data, self.process = os.path.join(folder, 'server.log'), os.path.join(folder, 'data'), None
+
+    def start(self):
+        with open(self.log, 'a') as log:
+            self.process = subprocess.Popen([sys.executable, '-m', 'vyfocus', 'serve', '--port', str(SERVER)], cwd=ROOT, stdout=log,
+                                            stderr=log, env={**os.environ, 'VYFOCUS_DATA': self.data, 'VYFOCUS_TOKEN': TOKEN})
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(30)
+
+
 def prepare(name, folder):
     files = os.path.join(folder, 'files')
     os.makedirs(files)
-    shutil.copy(os.path.join(ROOT, 'vyfocus.pyz'), files)
+    shutil.copy(os.path.join(ROOT, 'dist', 'vyfocus-exporter.pyz'), files)
     shutil.copy(os.path.join(ROOT, 'test', 'integration', 'guest.py'), files)
     lab = {k: v for k, v in LABS[name].items() if k in ('networks', 'wireguard', 'lease', 'login')}
     lab |= {'probes': labs.probes(name), 'files': f'http://{HOST}:{FILES}',
             'cables': {port: mac(5 + i) for i, port in enumerate(PORTS)}}
     texts = {'lab.json': json.dumps(lab), 'setup.sh': labs.setup(name), 'change.sh': labs.CHANGE, 'bad-hosts.txt': labs.LIST,
-             'header': f'Authorization: Bearer {TOKEN}\n'}
-    for script in ('vyos-status.sh', 'vyos-post-commit.sh'):
-        with open(os.path.join(ROOT, 'deploy', script), encoding='utf-8') as f:
-            text = f.read()
-        assert 'https://vyfocus.home.example' in text
-        texts[script] = text.replace('https://vyfocus.home.example', f'http://{HOST}:{SERVER}')
+             'exporter.toml': labs.SETTINGS}
+    shutil.copy(os.path.join(ROOT, 'deploy', 'vyos-post-commit.sh'), files)
     for file, text in texts.items():
         with open(os.path.join(files, file), 'w', encoding='utf-8') as f:
             f.write(text)
@@ -88,10 +104,9 @@ def prepare(name, folder):
 # As the comments in deploy/ say it
 INSTALL = """
 sudo mkdir -p /config/vyfocus /config/scripts/commit/post-hooks.d
-sudo install -m 644 vyfocus.pyz /config/vyfocus/vyfocus.pyz
-sudo install -m 640 -o root -g vyattacfg header /config/vyfocus/header
+sudo install -m 755 vyfocus-exporter.pyz /config/vyfocus/vyfocus-exporter.pyz
+sudo install -m 640 -o root -g vyattacfg exporter.toml /config/vyfocus/exporter.toml
 sudo install -m 755 vyos-post-commit.sh /config/scripts/commit/post-hooks.d/90-vyfocus
-sudo install -m 755 vyos-status.sh /config/scripts/vyfocus-status
 """
 
 
@@ -128,7 +143,7 @@ class Router:
         for line in ('configure', f'set interfaces ethernet {MANAGEMENT} address dhcp', 'commit', 'exit'):
             self.console.sendline(line)
             self.expect(r'vyos@[\w-]+(?:# |:\S*\$ )')
-        self.do(f'for i in $(seq 30); do curl -s -o /dev/null http://{HOST}:{FILES}/header && break; sleep 2; done', 120)
+        self.do(f'for i in $(seq 30); do curl -s -o /dev/null http://{HOST}:{FILES}/lab.json && break; sleep 2; done', 120)
 
 
 def read(folder, name):
@@ -150,15 +165,14 @@ def main():
 
     web = http.server.ThreadingHTTPServer(('127.0.0.1', FILES), functools.partial(Files, directory=files))
     threading.Thread(target=web.serve_forever, daemon=True).start()
-    data = os.path.join(folder, 'data')
-    with open(os.path.join(folder, 'server.log'), 'w') as server_log, \
-            open(os.path.join(folder, 'console.log'), 'w', encoding='utf-8') as console_log:
-        server = subprocess.Popen([sys.executable, '-m', 'vyfocus', 'serve', '--port', str(SERVER)], cwd=ROOT, stdout=server_log,
-                                  stderr=server_log, env={**os.environ, 'VYFOCUS_DATA': data, 'VYFOCUS_TOKEN': TOKEN})
-        router = None
+    server, router = Server(folder), None
+    targets = {name: (f'127.0.0.1:{here}', 'lab') for name, (here, _) in EXPORTERS.items()}
+    with open(os.path.join(folder, 'console.log'), 'w', encoding='utf-8') as console_log, Stack(folder, targets) as stack:
+        server.start()
         try:
             router = Router(args.iso, console_log)
-            steps(router, files, data)
+            steps(router, files, server, stack)
+            results = graphs(stack)
         except (pexpect.ExceptionPexpect, RuntimeError) as e:
             print(f'PROBLEM the router: {str(e).splitlines()[0]}')
             for name in ('refused', 'commit'):
@@ -170,11 +184,11 @@ def main():
         finally:
             if router:
                 router.console.close(force=True)
-            server.terminate()
+            server.stop()
 
-    results = {'refused': read(folder, 'refused').splitlines(), 'probes': json.loads(read(folder, 'probes.json') or '[]'),
-               'status': json.loads(read(folder, 'status.json') or '{}')}
-    routers = Routers(data)
+    results |= {'refused': read(folder, 'refused').splitlines(), 'probes': json.loads(read(folder, 'probes.json') or '[]'),
+               'cost': json.loads(read(folder, 'cost.json') or '{}'), 'asked': json.loads(read(folder, 'answers.json') or '{}')}
+    routers = Routers(server.data)
     names = routers.names()
     found = labs.judge(args.lab, results, routers.get(names[0]) if names else None, time.time())
     print(f'\nWhat VyOS said to the commit:\n{read(folder, "commit").strip() or "nothing"}')
@@ -182,7 +196,20 @@ def main():
     return int(bool(found))
 
 
-def steps(router, files, data):
+def graphs(stack):
+    """What Prometheus and Loki have"""
+    def one(query, label=None):
+        found = stack.prometheus(query)
+        return found and (found[0]['metric'].get(label) if label else found[0]['value'][1])
+    try:
+        stats = Prometheus(PROMETHEUS_URL, 'node="{router}"').router('lab', only=False).now()
+    except StatsError as e:
+        stats = {'error': str(e)}
+    return {'prometheus': {'error': one('node_textfile_scrape_error'), 'version': one('vyos_system_info', 'version')},
+            'stats': stats, 'loki': stack.loki()}
+
+
+def steps(router, files, server, stack):
     step('Starting VyOS')
     router.log_in()
     router.reach_us()
@@ -198,13 +225,22 @@ def steps(router, files, data):
         raise RuntimeError('does not accept the config, see the files refused and commit')
     step('Trying connections')
     router.do('sleep 20; sudo python3 /tmp/guest.py traffic', 900)
-    step('Changing the config')
+    router.do('sg vyattacfg -c "/config/vyfocus/vyfocus-exporter.pyz config"')  # as the commit hook does
+    step('Changing the config while vyfocus is down')
+    server.stop()
     router.do('sg vyattacfg -c "vbash /tmp/change.sh"', 300, check=False)
-    step('Waiting for the status from the task scheduler')
+    wait(router, lambda: any(labs.COMMENT in e[3] for e in stack.loki()))  # the exporter has run in the meantime
+    server.start()
+    step('Waiting for the task scheduler')
     since = time.time()
-    while time.time() < since + 200 * router.patience and not reported(data, since + 5):
-        time.sleep(5)
+    wait(router, lambda: reported(server.data, since + 5))
     router.do('sudo python3 /tmp/guest.py status', 300)
+
+
+def wait(router, done):
+    since = time.time()
+    while time.time() < since + 200 * router.patience and not done():
+        time.sleep(5)
 
 
 def reported(data, since):

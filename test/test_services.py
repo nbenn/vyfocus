@@ -1,15 +1,15 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 
 from test.fake_router import router
-from test.helpers import config
+from test.helpers import config, entries, numbers
 from vyfocus.config import load_file
 from vyfocus.device import device, devices
 from vyfocus.model import build
 from vyfocus.services import changes, health
-from vyfocus.status import collect
 from vyfocus.store import Routers
 
 EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'examples')
@@ -29,7 +29,7 @@ MORE = config("""
 
 
 def status(tree, now=NOW):
-    return {'time': now, **collect(router(build(tree), now), now)}
+    return {'time': now, **numbers(router(build(tree), now))}
 
 
 def by_name(tree, found, now=NOW):
@@ -91,7 +91,7 @@ class Health(unittest.TestCase):
         def ask(saved, boot=NOW - 90_000, log=f'|{NOW - 5000}|kim|cli|x|\n|{NOW - 9000}|root|vyos-boot-config-loader|x|\n'):
             def run(*command):
                 return {'stat': str(saved), 'cat': f'btime {boot}\n' if 'stat' in command[-1] else log}.get(command[0])
-            return collect(run, NOW).get('unsaved')
+            return numbers(run).get('unsaved')
         self.assertEqual(ask(NOW - 4000), 0)
         self.assertEqual(ask(NOW - 6000), NOW - 5000)
         self.assertEqual(ask(NOW - 20000), NOW - 5000)          # loading the config at the start is no change
@@ -150,7 +150,9 @@ class Device(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             routers = Routers(folder)
             routers.add('gateway', HOME)
-            routers.get('gateway').set_status(collect(router(build(HOME), hours=30)))
+            run = router(build(HOME), hours=30)
+            routers.get('gateway').set_status(numbers(run))
+            routers.get('gateway').add_events(entries(run, int(time.time()), 30))
             blocked = routers.get('gateway').device('192.0.2.70')['blocked']
         self.assertEqual({(b['source']['name'], b['target']['name']) for b in blocked}, {('tv', 'nas'), ('visitor-phone', 'tv')})
 

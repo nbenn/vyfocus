@@ -1,18 +1,19 @@
 """Answers of a router with one of the example configs, in the form that VyOS and its tools give.
 
-For the tests, and to try the web page: python3 -m test.fake_router examples/home.set
+For the tests, and to try the web page: python3 -m test.fake_router examples/home.set http://127.0.0.1:8080 <token>
 """
 import datetime
 import json
 import random
 import re
 import sys
+import tempfile
 import time
 import zlib
 
 from vyfocus.config import load_file
 from vyfocus.model import build
-from vyfocus.status import collect
+from vyfocus.exporter import cli
 
 MESSAGES = [  # (hours ago, unit, text), as OpenSSH, FRR, strongSwan, keepalived and others write them
     (0.4, 'ssh.service', 'Accepted publickey for admin from 192.0.2.11 port 50512 ssh2: ED25519 SHA256:private'),
@@ -91,16 +92,19 @@ def haproxy(backend, server, state):
         {'pxname': backend, 'svname': server, 'status': state}.items())]
 
 
-def router(model, now=None, hours=1):
+def router(model, now=None, hours=2):
     now = int(now or time.time())
     entries = journal(now, hours)
 
     def journalctl(asked):
-        kind = 'kernel' if '--dmesg' in asked else 'systemd' if '--identifier systemd' in asked else ''
-        since = 0 if hours > 1 else int(re.search(r'--since=@(\d+)', asked)[1])
+        kind = 'kernel' if '_TRANSPORT=kernel' in asked else 'systemd' if '--identifier systemd' in asked else ''
+        since, until = (int(re.search(rf'--{x}=@(\d+)', asked)[1]) for x in ('since', 'until'))
+        if '--priority=err' in asked:
+            return ''.join(json.dumps({'SYSLOG_IDENTIFIER': p, '__REALTIME_TIMESTAMP': str(int((now - 60 * i - 10) * 1e6))}) + '\n'
+                           for i, p in enumerate(('snmpd', 'snmpd', 'sshd', 'dhclient')) if since <= now - 60 * i - 10 <= until)
         return ''.join(json.dumps({'MESSAGE': text, '_SYSTEMD_UNIT': unit, '__REALTIME_TIMESTAMP': str(int(t * 1e6))}) + '\n'
                        for t, unit, text in entries
-                       if t >= since and (unit == kind if kind else unit not in ('kernel', 'systemd')))
+                       if since <= t <= until and (unit == kind if kind else unit not in ('kernel', 'systemd')))
 
     def nft(family):
         rules = [{'metainfo': {'json_schema_version': 1}}, {'chain': {'name': 'VYOS_STATE_POLICY'}},
@@ -113,10 +117,6 @@ def router(model, now=None, hours=1):
                 packets = zlib.crc32(text.encode()) % 7 * 1234
                 rules.append({'rule': {'comment': text, 'expr': [
                     {'match': {}}, {'counter': {'packets': packets, 'bytes': packets * 80}}, {'accept': None}]}})
-        lists = [g['name'] for g in model['groups'] if g['kind'] == 'remote-group']
-        rules += [{'set': {'name': ('R_' if family == 'ipv4' else 'R6_') + n, 'flags': ['interval'], **(
-            {'elem': [{'prefix': {'addr': f'203.0.113.{i}', 'len': 32}} for i in range(200)]} if family == 'ipv4' else {})}}
-                  for n in lists]
         return {'nftables': rules}
 
     def leases(version):
@@ -136,12 +136,14 @@ def router(model, now=None, hours=1):
     openvpn = [n['interface'] for n in model['networks'] if n['interface'].startswith('vtun')]
     bgp = [n['address'] for n in (model['routing']['bgp'] or {'neighbors': []})['neighbors']]
     suricata = any(line.startswith('service suricata') for line in model['lines'])
+    lists = [g['name'] for g in model['groups'] if g['kind'] == 'remote-group']
     answers = {
+        'find /config/firewall': ''.join(f'{now - 5000}.25 /config/firewall/R_{n}.txt\n' for n in lists),
+        '/config/firewall/R_': '200\n',
         **({'cat /run/suricata/suricata.yaml': 'outputs:\n  - eve-log:\n      enabled: yes\n      filetype: regular #regular|syslog\n'
                                                '      filename: eve.json\n',
             'find /var/log/suricata': '/var/log/suricata/eve.json\n', '"event_type":"alert"': eve(now),
             'find /var/lib/suricata': str(now - 40 * 86400), 'awk /^(alert': '41822\n'} if suricata else {}),
-        'find /config/firewall': f'R_BADHOSTS.txt {now - 5000}.25\n',
         'systemctl show': '\n'.join([
             *(unit(f'{u}.service', since=now - 1983500) for u in (
                 'pdns-recursor', 'chrony', 'isc-kea-dhcp4-server', 'ssh', 'strongswan', 'frr', 'keepalived', 'node_exporter',
@@ -170,11 +172,13 @@ def router(model, now=None, hours=1):
         'stat -c %Y': str(now - 7100),
         'motd.d/10-vyos-update': '---\nCurrent version: 2026.02\nUpdate available: \x1b[1;34m2026.03\x1b[0m\n---\n',
         'version.py show': {'version': '2026.02', 'built_by': 'somebody'},
-        'cat /proc/stat': f'cpu 1 2 3\nbtime {now - 1983600}\n',
+        'cat /proc/stat': f'cpu 1 2 3\ncpu0 1 2 3\ncpu1 0 0 0\nbtime {now - 1983600}\n',
         'cat /config/archive/commits': f'|{now - 7000}|admin|cli|let the scanner in|\n|{now - 90000}|admin|cli|commit|\n',
+        'cat /proc/meminfo': 'MemTotal:        4000000 kB\nMemFree:          200000 kB\nMemAvailable:    2600000 kB\n',
+        'cat /proc/loadavg': '0.61 0.40 0.31 1/200 1234\n',
         'cat /proc/uptime': '1983600.12 7000000.00\n',
         'df -Pk': 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda3 30000000 6100000 22300000 22% /x\n',
-        'nft -j list table ip vyos_filter': nft('ipv4'), 'nft -j list table ip6 vyos_filter': nft('ipv6'),
+        'nft -j -t list table ip vyos_filter': nft('ipv4'), 'nft -j -t list table ip6 vyos_filter': nft('ipv6'),
         'dhcp.py show_server_leases --family inet6': leases(6), 'dhcp.py show_server_leases --family inet ': leases(4),
         'wg show all latest-handshakes': wireguard(lambda i: now - 70 if i % 3 != 1 else 0),
         'wg show all transfer': wireguard(lambda i: f'{i * 700_000_000 + 52_000_000}\t{i * 90_000_000 + 7_000_000}'),
@@ -194,9 +198,6 @@ def router(model, now=None, hours=1):
 
     def run(*command):
         asked = ' '.join(command) + ' '
-        if '--priority=err' in asked:
-            return ''.join(json.dumps({'SYSLOG_IDENTIFIER': p, '__REALTIME_TIMESTAMP': str(int((now - 60 * i) * 1e6))}) + '\n'
-                           for i, p in enumerate(('snmpd', 'snmpd', 'sshd', 'dhclient')))
         if command[0] == 'journalctl':
             return journalctl(asked)
         found = next((v for k, v in answers.items() if k in asked), None)
@@ -204,5 +205,17 @@ def router(model, now=None, hours=1):
     return run
 
 
+def main(path, url, token):
+    """Sends what a router with this config would send, with the events of three days"""
+    now, tree = int(time.time()), load_file(path)
+    answer = router(build(tree), now, hours=72)
+    with tempfile.TemporaryDirectory() as folder:
+        cli.State(folder).set(events={url: now - 72 * 3600})
+        for _ in range(3):  # it sends at most a day in one run
+            problems = cli.once({'name': 'gateway', 'textfile': '', 'state': folder, 'vyfocus': {'url': url, 'token': token}},
+                                lambda *c: json.dumps(tree) if 'configuration' in c else answer(*c), now)
+    print(*problems or ['Sent'], sep='\n')
+
+
 if __name__ == '__main__':
-    print(json.dumps(collect(router(build(load_file(sys.argv[1])), hours=72))))
+    main(*sys.argv[1:])

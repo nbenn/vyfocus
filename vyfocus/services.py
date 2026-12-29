@@ -1,33 +1,8 @@
-"""Is every service that the config asks for working?
-
-`collect` runs on the router, see status.py: which units of systemd run, and what the services say about
-themselves. `health` runs on the server and compares that with the config.
-"""
-import csv
-import datetime
+"""Is every service that the config asks for working? Compares the config with what the exporter says"""
 import fnmatch
-import json
 import re
 import time
 
-NUMBER, TEXT, FLAG = 'number', 'text', 'flag'
-SHAPE = {
-    'units': [{'unit': TEXT, 'state': TEXT, 'since': NUMBER}],
-    'dns': {'questions': NUMBER, 'hits': NUMBER, 'misses': NUMBER, 'failed': NUMBER, 'asked': NUMBER, 'timeouts': NUMBER},
-    'dynamic_dns': [{'host': TEXT, 'address': TEXT, 'good': FLAG, 'updated': TEXT}],
-    'ranges': [{'name': TEXT, 'size': NUMBER, 'used': NUMBER}],
-    'clock': {'source': TEXT, 'offset': NUMBER, 'good': FLAG},
-    'certificates': [{'name': TEXT, 'until': NUMBER}],
-    'backends': [{'backend': TEXT, 'server': TEXT, 'state': TEXT}],
-    'uplinks': [{'interface': TEXT, 'up': FLAG}],
-    'containers': [{'name': TEXT, 'state': TEXT}],
-    'sessions': [{'server': TEXT, 'count': NUMBER}],
-    'neighbors': [{'protocol': TEXT, 'address': TEXT, 'up': FLAG, 'state': TEXT}],
-    'lists': [{'name': TEXT, 'entries': NUMBER, 'updated': NUMBER}],
-    'suricata': {'rules': NUMBER, 'updated': NUMBER},
-    'unsaved': NUMBER,  # when the oldest change was made that a restart would lose, 0 if there is none
-    'update': TEXT,     # a newer version of VyOS, if the config asks to look for one
-}
 DAY = 86400
 SHORT = 14 * DAY  # certbot renews 30 days before the end
 OLD = 30 * DAY    # rules of Suricata change daily
@@ -85,156 +60,6 @@ SERVICES = [
 LOGGED = ('BGP', 'OSPF', 'IPsec', 'VRRP', 'OpenVPN', 'WireGuard')  # their ups and downs are events already
 
 
-# --- on the router ---------------------------------------------------------
-# Each function reads one part. `show` runs a script behind the `show` commands of VyOS with --raw
-
-def units(run, show, active):
-    text = run('systemctl', 'show', '--timestamp=unix',
-               '--property=Id,LoadState,ActiveState,ActiveEnterTimestamp', *sorted({u for s in SERVICES for u in s[3]}))
-    if text is None:
-        return None
-    out = {}
-    for block in text.split('\n\n'):
-        entry = dict(line.partition('=')[::2] for line in block.splitlines())
-        if entry.get('LoadState') == 'loaded':
-            out[entry['Id']] = {'unit': entry['Id'], 'state': entry['ActiveState'],
-                                'since': int(entry.get('ActiveEnterTimestamp', '').strip('@') or 0)}
-    return list(out.values())
-
-
-def dns(run, show, active):
-    if not active('pdns-recursor'):
-        return None
-    lines = (line.split('\t') for line in (run('rec_control', 'get-all') or '').splitlines())
-    found = {x[0]: x[1] for x in lines if len(x) == 2}
-    return found and {name: int(found[key]) for name, key in (
-        ('questions', 'questions'), ('hits', 'cache-hits'), ('misses', 'cache-misses'), ('failed', 'servfail-answers'),
-        ('asked', 'all-outqueries'), ('timeouts', 'outgoing-timeouts'))}
-
-
-def dynamic_dns(run, show, active):
-    found = active('ddclient') and show('dns.py', 'show_dynamic_status')
-    return found and [{'host': x.get('host', ''), 'address': x.get(ip, ''), 'updated': x.get('mtime', ''),
-                       'good': x.get(f'status-{ip}') in ('good', 'nochg')}
-                      for x in found for ip in ('ipv4', 'ipv6') if x.get(f'status-{ip}')]
-
-
-def ranges(run, show, active):
-    found = active('isc-kea-dhcp4') and show('dhcp.py', 'show_server_pool_statistics', '--family', 'inet')
-    return found and [{'name': x['pool'], 'size': x['size'], 'used': x['leases']} for x in found]
-
-
-def clock(run, show, active):
-    text = active('chrony') and run('chronyc', '-c', 'tracking')
-    if not text:
-        return None
-    row = next(csv.reader(text.splitlines()))
-    return {'source': row[1], 'offset': float(row[4]), 'good': row[13] != 'Not synchronised'}
-
-
-def certificates(run, show, active):
-    """The script has no --raw for these: rows of a table with the name first and the start and end in the middle"""
-    text = run('/usr/libexec/vyos/op_mode/pki.py', 'show_certificate')
-    if text is None:
-        return None
-    moment = r'(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)'
-    found = re.findall(rf'^(\S+) .*?{moment}\S* +{moment}', text, re.M)
-    return [{'name': name, 'until': int(datetime.datetime.fromisoformat(end + '+00:00').timestamp())} for name, _, end in found]
-
-
-def backends(run, show, active):
-    found = active('haproxy') and show('load-balancing_haproxy.py', 'show')
-    rows = [{k: v for field in row for k, v in field['name'].items()} for row in (found or {}).get('server', [])]
-    return [{'backend': r['pxname'], 'server': r['svname'], 'state': r['status']} for r in rows] or None
-
-
-def uplinks(run, show, active):
-    found = active('vyos-wan-load-balance') and show('load-balancing_wan.py', 'show_summary')
-    return found and [{'interface': name, 'up': bool(x['state'])} for name, x in found.items()]
-
-
-def containers(run, show, active):
-    found = show('container.py', 'show_container')
-    return found and [{'name': x['Names'][0], 'state': x['State']} for x in found]
-
-
-def sessions(run, show, active):
-    """Only how many"""
-    out = []
-    for server in ('l2tp', 'sstp', 'pptp', 'pppoe', 'ipoe'):
-        found = active(f'accel-ppp@{server}') and show('accelppp.py', 'show_sessions', '--protocol', server)
-        if found is not None and found is not False:
-            out.append({'server': server, 'count': len(found)})
-    found = active('ocserv') and show('openconnect.py', 'show_sessions')
-    if found is not None and found is not False:
-        out.append({'server': 'openconnect', 'count': len(found)})
-    return out or None
-
-
-def neighbors(run, show, active):
-    if not active('frr'):
-        return None
-    out = {}
-
-    def add(protocol, address, up, state):
-        old = out.get((protocol, address))
-        if not old or old['up']:  # one address can have several families
-            out[protocol, address] = {'protocol': protocol, 'address': address, 'up': up, 'state': str(state)}
-    for family in _frr(run, 'show bgp summary json', {}).values():
-        for address, peer in family.get('peers', {}).items() if isinstance(family, dict) else ():
-            add('BGP', address, peer['state'] == 'Established', peer['state'])
-    for address, found in _frr(run, 'show ip ospf neighbor json', {}).get('neighbors', {}).items():
-        for peer in found if isinstance(found, list) else [found]:
-            state = peer.get('nbrState') or peer.get('state', '')
-            add('OSPF', address, state.startswith(('Full', '2-Way')), state)
-    for peer in _frr(run, 'show bfd peers json', []):
-        add('BFD', peer['peer'], peer['status'] == 'up', peer['status'])
-    return list(out.values())
-
-
-def _frr(run, command, nothing):
-    try:
-        found = json.loads(run('vtysh', '-c', command) or 'null')
-    except ValueError:  # a sentence, if the protocol is not in use
-        return nothing
-    return found if isinstance(found, type(nothing)) else nothing
-
-
-def suricata(run, show, active):
-    """How many rules it has, and when they were fetched. VyOS only does that when it is told to"""
-    if not active('suricata'):
-        return None
-    path = '/var/lib/suricata/rules/suricata.rules'
-    time = run('find', '/var/lib/suricata', '-path', path, '-printf', '%T@')
-    if not time:
-        return None if time is None else {'rules': 0}
-    return {'rules': int(run('awk', '/^(alert|drop|reject) /{n++} END{print n+0}', path)), 'updated': float(time)}
-
-
-def unsaved(run, show, active):
-    """A commit since the start that is newer than the file with the saved config"""
-    saved = run('stat', '-c', '%Y', '/config/config.boot')
-    boot = re.search(r'^btime (\d+)', run('cat', '/proc/stat') or '', re.M)
-    log = run('cat', '/config/archive/commits')
-    if not saved or not boot or log is None:
-        return None
-    commits = [line.strip('|\n').split('|') for line in log.splitlines()]
-    times = [int(c[0]) for c in commits if len(c) == 4 and c[0].isdigit() and 'init' not in c[2] and 'boot' not in c[2]]
-    return min((t for t in times if t > max(int(saved), int(boot[1]))), default=0)
-
-
-def update(run, show, active):
-    """VyOS looks twice a day if the config says so, and leaves a note for people who log in"""
-    found = re.search(r'Update available: (?:\x1b\[[\d;]*m)?([\w.+-]+)', run('cat', '/run/motd.d/10-vyos-update') or '')
-    return found and found[1]
-
-
-PARTS = {f.__name__: f for f in (units, dns, dynamic_dns, ranges, clock, certificates, backends, uplinks, containers,
-                                 sessions, neighbors, suricata, unsaved, update)}
-
-
-# --- on the server ---------------------------------------------------------
-
 def _exists(tree, path):
     if not path:
         return 'disable' not in tree
@@ -290,6 +115,12 @@ def _router(status, now):
     if status.get('disk'):
         share = 100 * status['disk']['used'] / max(1, status['disk']['size'])
         add('Disk', [f'{share:.0f} % used'], ['nearly full'] if share > 90 else [])
+    if status.get('memory'):
+        share = 100 - 100 * status['memory']['available'] / max(1, status['memory']['total'])
+        add('Memory', [f'{share:.0f} % used'], ['nearly full'] if share > 95 else [])
+    if 'load' in status and status.get('cores'):
+        busy = 100 * status['load'] / status['cores']
+        add('Processor', [f'{busy:.0f} % busy in the last 5 minutes'], ['has too much to do'] if busy > 150 else [])
     return out
 
 

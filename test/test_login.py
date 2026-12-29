@@ -74,7 +74,8 @@ class Login(unittest.TestCase):
             config = f.read()
         self.assertEqual(client.post('/api/config/gateway', content=config).status_code, 401)
         self.assertEqual(client.post('/api/config/gateway', content=config, headers=TOKEN).status_code, 200)
-        self.assertEqual(client.post('/api/status/gateway', content='{}', headers=TOKEN).status_code, 200)
+        self.assertEqual(client.put('/metrics/job/vyos/instance/gateway', content='', headers=TOKEN).status_code, 202)
+        self.assertEqual(client.post('/loki/api/v1/push', content='{"streams": []}', headers=TOKEN).status_code, 204)
         self.assertEqual(client.get('/api/routers/gateway/status', headers=TOKEN).status_code, 401)  # it does not read
 
     def test_only_some(self):

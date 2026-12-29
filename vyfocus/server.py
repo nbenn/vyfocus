@@ -1,42 +1,50 @@
 """The web page: for each router the newest config, its history and live numbers from Prometheus.
 
-It never contacts a router. Configs come in by `POST /api/config/<router>`, and what
-the router is doing by `POST /api/status/<router>`. Both need the token from VYFOCUS_TOKEN. Reading needs a login if
-there is an identity provider, see login.py; otherwise put it behind whatever protects your other internal pages.
+It never contacts a router. Configs come in by `POST /api/config/<router>`. What the router is doing comes in like to
+a Pushgateway, `PUT /metrics/job/vyos/instance/<router>`, and events like to Loki, `POST /loki/api/v1/push`.
+All need the token from VYFOCUS_TOKEN. Reading needs a login if there is an identity provider, see login.py; otherwise put it behind whatever protects your other internal pages.
 
 LLMs can ask at /mcp, with the token from VYFOCUS_MCP_TOKEN.
 
 Settings (environment): VYFOCUS_DATA, VYFOCUS_TOKEN, VYFOCUS_MCP_TOKEN,
 VYFOCUS_PROMETHEUS, VYFOCUS_PROMETHEUS_LABELS, and those of login.py
 """
+import base64
+import binascii
 import functools
 import hmac
-import json
 import os
 import time
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from . import assistant, login
+from . import assistant, login, receive
 from .compare import compare
 from .config import ConfigError, load
 from .model import build
 from .report import page
 from .stats import RANGES, Prometheus, StatsError
-from .status import clean
 from .store import Routers
 
 MAX_SIZE = 5_000_000
+LOKI = '/loki/api/v1/push'
+UPLOADS = ('/api/config/', '/metrics/job/', LOKI)
 CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; " \
       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
 def allowed(request, token):
-    given = request.headers.get('authorization', '').removeprefix('Bearer ').encode()
-    return bool(token) and hmac.compare_digest(given, token.encode())
+    """As a bearer token, or as the password of any user, for programs that only know that"""
+    kind, _, given = request.headers.get('authorization', '').partition(' ')
+    if kind.lower() == 'basic':
+        try:
+            given = base64.b64decode(given).decode().partition(':')[2]
+        except (binascii.Error, UnicodeDecodeError):
+            return False
+    return bool(token) and hmac.compare_digest(given.encode(), token.encode())
 
 
 def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
@@ -66,7 +74,7 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
         if mcp and request.url.path == '/mcp' and not allowed(request, mcp_token):
             return JSONResponse({'detail': 'wrong token'}, 401, {'WWW-Authenticate': 'Bearer'})
         own_token = mcp and request.url.path == '/mcp' or \
-            request.method == 'POST' and request.url.path.startswith(('/api/config/', '/api/status/'))
+            request.method in ('POST', 'PUT') and request.url.path.startswith(UPLOADS)
         if provider and not own_token and request.url.path not in login.OPEN and not login.user(request):
             response = login.refuse(request)
         else:
@@ -162,17 +170,34 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
         except UnicodeDecodeError:
             raise HTTPException(400, 'not a text file') from None
 
-    @app.post('/api/status/{router}')
-    async def set_status(router: str, request: Request):
+    @app.put('/metrics/job/{job}/instance/{router}')
+    @app.post('/metrics/job/{job}/instance/{router}')
+    async def set_numbers(job: str, router: str, request: Request):
+        """Like a Pushgateway"""
         text = await upload(request)
 
         def store_it():
-            store(router).set_status(clean(json.loads(text)))
+            store(router).set_status(receive.numbers(text))
+        await handle(store_it)
+        return Response(status_code=202)
+
+    @app.post(LOKI)
+    async def add_events(request: Request):
+        """Like Loki. The label `host` is the name of the router"""
+        text = await upload(request)
+
+        def store_it():
+            found = receive.events(text)
+            for router, entries in [(store(router), entries) for router, entries in found.items()]:
+                router.add_events(entries)
+        await handle(store_it)
+        return Response(status_code=204)
+
+    async def handle(action):
         try:
-            await run_in_threadpool(store_it)
-        except (ConfigError, ValueError, RecursionError):
-            raise HTTPException(400, 'this is not the output of `vyfocus status`') from None
-        return {'ok': True}
+            return await run_in_threadpool(action)
+        except ConfigError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.post('/api/config/{router}')
     async def add(router: str, request: Request):
@@ -182,10 +207,7 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
             new = load(text)
             build(new)  # refuse what can't be shown
             return routers.add(router, new)
-        try:
-            version, is_new = await run_in_threadpool(store_it)
-        except ConfigError as e:
-            raise HTTPException(400, str(e)) from None
+        version, is_new = await handle(store_it)
         return {'id': version, 'new': is_new}
 
     if mcp:

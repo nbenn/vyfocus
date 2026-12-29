@@ -2,12 +2,13 @@
 import contextlib
 import io
 import tempfile
+import time
 import unittest
 
 from test.fake_router import router
+from test.helpers import entries, numbers
 from test.integration import lab
 from vyfocus.model import build
-from vyfocus.status import collect
 from vyfocus.store import Routers
 
 
@@ -25,19 +26,24 @@ class Lab(unittest.TestCase):
 
     def test_judge(self):
         tree = lab.tree('home')
-        status = collect(router(build(tree)))
-        results = {'refused': [], 'status': status, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
+        run, now = router(build(tree)), int(time.time())
+        status = numbers(run)
+        results = {'refused': [], 'cost': {'cpu': 1.2}, 'asked': [], 'loki': [], 'prometheus': {}, 'stats': {}, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
         results['probes'][0]['got'] = 'x'
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             routers = Routers(folder)
             self.assertEqual(len(lab.judge('home', results, None, 0)), 1)
             routers.add('gateway', tree)
             routers.get('gateway').set_status(status)
+            routers.get('gateway').add_events(entries(run, now))
             found = '\n'.join(lab.judge('home', results, routers.get('gateway'), status['uptime']))
         self.assertIn('VyOS does x', found)
-        self.assertIn('so does a later change', found)
+        self.assertIn('that vyfocus has missed', found)
+        self.assertIn('gets the numbers from node-exporter', found)
+        self.assertIn('Loki has the event', found)
         self.assertNotIn('arrives as it was entered', found)
-        self.assertNotIn('status, rules', found)
+        self.assertNotIn('numbers, rules', found)
+        self.assertNotIn('of CPU time', found)
 
 
 if __name__ == '__main__':

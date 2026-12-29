@@ -1,6 +1,8 @@
 """Short way to write configs and ask about single packets"""
-from vyfocus import packets as p
+from vyfocus import packets as p, receive
 from vyfocus.config import load
+from vyfocus.exporter import cli, journal
+from vyfocus.exporter.numbers import collect
 from vyfocus.firewall import Firewall
 from vyfocus.rules import PROTOCOLS
 
@@ -54,3 +56,14 @@ def ask(cfg, source, target, family='ipv4', state='new', **fields):
 def kind(cfg, source, target, family='ipv4'):
     fw = Firewall(cfg)
     return fw.access(fw.zone(source), fw.zone(target), family).kind
+
+
+def numbers(run):
+    """What a router with these answers is doing"""
+    return collect(run)[0]
+
+
+def entries(run, now, hours=2):
+    """What has happened there, as the server gets it"""
+    pushed = cli.streams(journal.collect(run, now - hours * 3600, now + 1), 'gateway')
+    return receive.events(pushed).get('gateway', [])
