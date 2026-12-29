@@ -113,8 +113,9 @@ class Router:
         self.expect(PROMPT)
 
     def do(self, command, timeout=60, check=True):
-        """Its end shows up as text, since what a command prints could look like a prompt"""
-        self.console.sendline(f'{command}; echo "END"-$?-')
+        """Its end shows up as text, since what a command prints could look like a prompt. No question mark: it opens the help"""
+        assert '?' not in command
+        self.console.sendline(f'if {command}; then echo "END"-0-; else echo "END"-1-; fi')
         self.expect(r'END-(\d+)-', timeout)
         code = int(self.console.match[1])
         self.expect(PROMPT)
@@ -161,7 +162,7 @@ def main():
         except (pexpect.ExceptionPexpect, RuntimeError) as e:
             print(f'PROBLEM the router: {str(e).splitlines()[0]}\n\nThe end of console.log:\n')
             console_log.flush()
-            print(re.sub(r'\x1b\[[\d;?]*[A-Za-z]', '', read(folder, 'console.log'))[-4000:])
+            print(re.sub(r'\x1b\[[\d;?]*[A-Za-z]', '', read(folder, 'console.log')).replace('\n\n', '\n')[-4000:])
             return 1
         finally:
             if router:
