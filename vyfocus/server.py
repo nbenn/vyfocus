@@ -1,13 +1,13 @@
 """The web page: for each router the newest config, its history and live numbers from Prometheus.
 
 It never contacts a router. Configs come in by `POST /api/config/<router>`, and what
-the router is doing by `POST /api/status/<router>`. Both need the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
-protects your other internal pages.
+the router is doing by `POST /api/status/<router>`. Both need the token from VYFOCUS_TOKEN. Reading needs a login if
+there is an identity provider, see login.py; otherwise put it behind whatever protects your other internal pages.
 
 LLMs can ask at /mcp, with the token from VYFOCUS_MCP_TOKEN.
 
 Settings (environment): VYFOCUS_DATA, VYFOCUS_TOKEN, VYFOCUS_MCP_TOKEN,
-VYFOCUS_PROMETHEUS, VYFOCUS_PROMETHEUS_LABELS
+VYFOCUS_PROMETHEUS, VYFOCUS_PROMETHEUS_LABELS, and those of login.py
 """
 import functools
 import hmac
@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import assistant
+from . import assistant, login
 from .compare import compare
 from .config import ConfigError, load
 from .model import build
@@ -39,7 +39,7 @@ def allowed(request, token):
     return bool(token) and hmac.compare_digest(given, token.encode())
 
 
-def create_app(data, token='', prometheus=None, mcp_token=''):
+def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
     routers = Routers(data)
     mcp = assistant.web(assistant.Stored(routers)) if mcp_token else None
     app = FastAPI(title='vyfocus', docs_url=None, redoc_url=None, openapi_url=None,
@@ -65,10 +65,18 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
     async def headers(request, call_next):
         if mcp and request.url.path == '/mcp' and not allowed(request, mcp_token):
             return JSONResponse({'detail': 'wrong token'}, 401, {'WWW-Authenticate': 'Bearer'})
-        response = await call_next(request)
+        own_token = mcp and request.url.path == '/mcp' or \
+            request.method == 'POST' and request.url.path.startswith(('/api/config/', '/api/status/'))
+        if provider and not own_token and request.url.path not in login.OPEN and not login.user(request):
+            response = login.refuse(request)
+        else:
+            response = await call_next(request)
         response.headers.update({'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff',
                                  'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store'})
         return response
+
+    if provider:
+        login.add(app, provider)
 
     @app.get('/', response_class=HTMLResponse)
     def index():
@@ -79,9 +87,9 @@ def create_app(data, token='', prometheus=None, mcp_token=''):
         return {'ok': True}
 
     @app.get('/api/routers')
-    def show_routers():
+    def show_routers(request: Request):
         return {'routers': [{'name': n, 'versions': routers.get(n).versions()} for n in routers.names()],
-                'stats': prometheus is not None}
+                'stats': prometheus is not None, 'user': login.user(request)}
 
     @app.get('/api/routers/{router}/versions/{version}')
     def show(router: str, version: str):
@@ -190,5 +198,5 @@ def run(host, port):
     url = os.environ.get('VYFOCUS_PROMETHEUS')
     app = create_app(os.environ.get('VYFOCUS_DATA', 'data'), os.environ.get('VYFOCUS_TOKEN', ''),
                      Prometheus(url, os.environ.get('VYFOCUS_PROMETHEUS_LABELS', '')) if url else None,
-                     os.environ.get('VYFOCUS_MCP_TOKEN', ''))
+                     os.environ.get('VYFOCUS_MCP_TOKEN', ''), login.from_environment(os.environ))
     uvicorn.run(app, host=host, port=port, server_header=False)

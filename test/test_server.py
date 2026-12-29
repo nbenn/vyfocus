@@ -139,7 +139,7 @@ class Web(WithPrometheus):
         return self.web.post('/api/config/' + router, content=text, headers={'Authorization': f'Bearer {token}'})
 
     def test_history(self):
-        self.assertEqual(self.web.get('/api/routers').json(), {'routers': [], 'stats': True})
+        self.assertEqual(self.web.get('/api/routers').json(), {'routers': [], 'stats': True, 'user': None})
         old = self.send(read(OLD)).json()
         self.assertTrue(old['new'])
         self.assertFalse(self.send(read(OLD)).json()['new'])

@@ -81,7 +81,23 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 | `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="{router}"`; `{router}` becomes the name of the router |
 | `VYFOCUS_DATA` | folder for the configs, `/data` in the container |
 
-**There is no login for reading.** Put vyfocus behind whatever protects your other internal pages.
+**Login.** Without one, everybody who can open the page sees your firewall rules. There are two ways:
+
+1. vyfocus asks your identity provider: Authentik, Keycloak, Authelia, Google or anything else with OpenID Connect. Create a client there with the redirect address `https://vyfocus.home.example/login/callback`, and set:
+
+   | Variable | |
+   |---|---|
+   | `VYFOCUS_URL` | address of vyfocus in the browser, `https://vyfocus.home.example` |
+   | `VYFOCUS_OIDC_ISSUER` | address of the provider; with `/.well-known/openid-configuration` after it, it has to answer. For Authentik `https://auth.home.example/application/o/vyfocus/` |
+   | `VYFOCUS_OIDC_CLIENT_ID`, `VYFOCUS_OIDC_CLIENT_SECRET` | from the provider |
+   | `VYFOCUS_OIDC_ALLOW` | groups and mail addresses that may enter, with commas between them. Without it, everybody whom the provider lets in; with Google, that is everybody with a Google account |
+   | `VYFOCUS_OIDC_SCOPE` | usually not needed; `openid profile email groups` if the provider only names the groups when asked, as Authelia does |
+
+   A login lasts 12 hours. Somebody who loses access at the provider can still read until then; a new client secret ends all logins at once.
+
+2. The proxy in front asks, as it may do for your other pages. Then leave out `/api/config/`, `/api/status/` and `/mcp`, which have their own tokens: routers and LLMs can't log in.
+
+Everybody who gets in sees all routers.
 
 **Send it a config** whenever it changes, under a name for the router (here `gateway`). Unchanged configs are not stored again.
 

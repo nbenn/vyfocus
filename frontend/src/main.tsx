@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, History, Globe, HeartPulse, KeyRound, Laptop, LayoutDashboard, LayoutGrid, ListTree, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
+import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, History, Globe, HeartPulse, KeyRound, Laptop, LayoutDashboard, LayoutGrid, ListTree, LogOut, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
 import { type ReactNode, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { AccessPage } from "./access"
@@ -51,15 +51,18 @@ const chosen = () => new URLSearchParams(location.search).get("router") ?? ""
 
 function App() {
   const [dark, toggle] = useTheme()
-  const theme = <button onClick={toggle} aria-label="Switch between light and dark" className="ml-auto rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">{dark ? <Sun className="size-4" /> : <Moon className="size-4" />}</button>
+  const [user, setUser] = useState<string | null>(null)
+  const button = "rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground"
+  const theme = <div className="ml-auto flex">{user && <a href="/logout" title={`Log out ${user}`} aria-label={`Log out ${user}`} className={button}><LogOut className="size-4" /></a>}<button onClick={toggle} aria-label="Switch between light and dark" className={button}>{dark ? <Sun className="size-4" /> : <Moon className="size-4" />}</button></div>
   const [routers, setRouters] = useState<Router[] | null>(null)
   const [live, setLive] = useState(false)
   const [error, setError] = useState("")
   useEffect(() => {
     if (report) return
-    const load = () => get<{ routers: Router[]; stats: boolean }>("/api/routers").then((x) => {
+    const load = () => get<{ routers: Router[]; stats: boolean; user: string | null }>("/api/routers").then((x) => {
       setLive(x.stats)
       setRouters(x.routers)
+      setUser(x.user)
     }, (e) => setError(e.message))
     load()
     const timer = setInterval(load, 30_000)

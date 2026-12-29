@@ -103,6 +103,7 @@ export type Traffic = { times: number[]; interfaces: Record<string, { rx?: (numb
 
 export async function get<T>(path: string): Promise<T> {
   const answer = await fetch(path)
+  if (answer.status === 401) location.reload()  // the login has run out: the page leads to a new one
   if (!answer.ok) {
     const detail = await answer.json().then((x) => x.detail, () => "")
     throw new Error(detail || `The server answers ${answer.status}`)

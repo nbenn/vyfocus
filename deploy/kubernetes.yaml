@@ -4,8 +4,8 @@
 #   kubectl -n vyfocus create secret generic vyfocus --from-literal=token="$(openssl rand -hex 32)"
 #   kubectl -n vyfocus apply -f kubernetes.yaml
 #
-# vyfocus has no login: everybody who can open the page sees your firewall rules.
-# Put it behind the login that protects your other internal pages (Authelia, Authentik, oauth2-proxy, ...).
+# Without a login, everybody who can open the page sees your firewall rules. See "Login" in the README: either the
+# commented lines below, or the proxy that protects your other internal pages.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -49,6 +49,16 @@ spec:
             - name: VYFOCUS_MCP_TOKEN
               valueFrom:
                 secretKeyRef: {name: vyfocus, key: mcp-token, optional: true}
+            # The login. Needs the key `oidc` in the secret: --from-literal=oidc=<client secret>
+            # - name: VYFOCUS_URL
+            #   value: https://vyfocus.home.example
+            # - name: VYFOCUS_OIDC_ISSUER
+            #   value: https://auth.home.example/application/o/vyfocus/
+            # - name: VYFOCUS_OIDC_CLIENT_ID
+            #   value: vyfocus
+            # - name: VYFOCUS_OIDC_CLIENT_SECRET
+            #   valueFrom:
+            #     secretKeyRef: {name: vyfocus, key: oidc}
             # Both lines are optional: without them there are no live numbers
             - name: VYFOCUS_PROMETHEUS
               value: http://prometheus.monitoring.svc:9090

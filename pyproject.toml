@@ -13,8 +13,8 @@ dynamic = ["version"]
 dependencies = []
 
 [project.optional-dependencies]
-web = ["fastapi>=0.115", "uvicorn>=0.30", "mcp>=2.4,<3"]
-test = ["vyfocus[web]", "httpx"]
+web = ["fastapi>=0.115", "uvicorn>=0.30", "mcp>=2.4,<3", "authlib>=1.10,<2", "httpx2", "itsdangerous"]
+test = ["vyfocus[web]"]
 
 [project.scripts]
 vyfocus = "vyfocus.cli:main"
