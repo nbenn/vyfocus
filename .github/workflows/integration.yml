@@ -7,12 +7,12 @@ on:
       version:
         description: 'VyOS nightly, such as 2026.12.24-0014-rolling. Empty: the newest'
         default: ''
+  workflow_call:  # by the release
   schedule:
     - cron: '20 4 * * 1'
   push:
     branches: [main]
-    tags: ['v*']
-    paths: ['vyfocus/**', 'deploy/*.sh', 'examples/**', 'test/integration/**', '.github/workflows/integration.yml']
+    paths: ['vyfocus/**', 'deploy/*.sh', 'scripts/build.sh', 'examples/**', 'test/integration/**', '.github/workflows/integration.yml']
 
 permissions:
   contents: read

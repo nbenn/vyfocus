@@ -1,6 +1,10 @@
 name: Test
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']  # for tags, the release calls it
+  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -21,16 +25,47 @@ jobs:
         with:
           node-version: 24
 
-      - name: Build vyfocus.pyz and use it
+      - name: Build the files of a release and use them
         run: |
           bash scripts/build.sh
-          python3 vyfocus.pyz report examples/home.set -o report.html
+          python3 dist/vyfocus.pyz report examples/home.set -o report.html
           grep -q 'id="data"' report.html
+          python3 dist/vyfocus-exporter.pyz --version
+          python3 -m venv /tmp/wheel
+          /tmp/wheel/bin/pip install -q "$(ls "$PWD"/dist/*.whl)[web]"
+          cd /tmp
+          /tmp/wheel/bin/vyfocus-exporter --version
+          /tmp/wheel/bin/python -c 'import vyfocus.server, vyfocus.report; vyfocus.report.page()'
 
       - name: Tests with the server
         run: |
           python3 -m pip install -q '.[test]'
           python3 -m unittest discover -s test -t .
 
-      - name: Build the image
-        run: docker build -t vyfocus .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+  # The exporter and vyfocus with a real Prometheus, Loki and node-exporter
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python3 -m pip install -q '.[test]'
+      - run: python3 -m unittest -v test.integration.stack_test
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t vyfocus .
+      - name: Does it start
+        run: |
+          docker run --detach --name vyfocus -p 127.0.0.1:8080:8080 vyfocus
+          for _ in $(seq 20); do curl -sf http://127.0.0.1:8080/healthz && exit 0; sleep 1; done
+          docker logs vyfocus
+          exit 1
