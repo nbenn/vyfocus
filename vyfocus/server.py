@@ -4,8 +4,10 @@ It never contacts a router. Configs come in by `POST /api/config/<router>`, whic
 needs the token from VYFOCUS_TOKEN. Reading needs no login; put it behind whatever
 protects your other internal pages.
 
-Settings (environment): VYFOCUS_DATA, VYFOCUS_TOKEN, VYFOCUS_PROMETHEUS,
-VYFOCUS_PROMETHEUS_LABELS
+LLMs can ask at /mcp, with the token from VYFOCUS_MCP_TOKEN.
+
+Settings (environment): VYFOCUS_DATA, VYFOCUS_TOKEN, VYFOCUS_MCP_TOKEN,
+VYFOCUS_PROMETHEUS, VYFOCUS_PROMETHEUS_LABELS
 """
 import functools
 import hmac
@@ -15,8 +17,9 @@ import time
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
+from . import assistant
 from .compare import compare
 from .config import ConfigError, load
 from .model import build
@@ -29,9 +32,16 @@ CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'
       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
 
-def create_app(data, token='', prometheus=None):
-    app = FastAPI(title='vyfocus', docs_url=None, redoc_url=None, openapi_url=None)
+def allowed(request, token):
+    given = request.headers.get('authorization', '').removeprefix('Bearer ').encode()
+    return bool(token) and hmac.compare_digest(given, token.encode())
+
+
+def create_app(data, token='', prometheus=None, mcp_token=''):
     routers = Routers(data)
+    mcp = assistant.web(assistant.Stored(routers)) if mcp_token else None
+    app = FastAPI(title='vyfocus', docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=mcp and (lambda _: mcp.router.lifespan_context(mcp)))
 
     @functools.lru_cache(maxsize=32)
     def model(router, version):
@@ -51,6 +61,8 @@ def create_app(data, token='', prometheus=None):
 
     @app.middleware('http')
     async def headers(request, call_next):
+        if mcp and request.url.path == '/mcp' and not allowed(request, mcp_token):
+            return JSONResponse({'detail': 'wrong token'}, 401, {'WWW-Authenticate': 'Bearer'})
         response = await call_next(request)
         response.headers.update({'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff',
                                  'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store'})
@@ -99,10 +111,9 @@ def create_app(data, token='', prometheus=None):
 
     @app.post('/api/config/{router}')
     async def add(router: str, request: Request):
-        given = request.headers.get('authorization', '').removeprefix('Bearer ').encode()
         if not token:
             raise HTTPException(403, 'uploads are off: VYFOCUS_TOKEN is not set')
-        if not hmac.compare_digest(given, token.encode()):
+        if not allowed(request, token):
             raise HTTPException(401, 'wrong token')
         body = bytearray()
         async for chunk in request.stream():
@@ -122,11 +133,15 @@ def create_app(data, token='', prometheus=None):
             raise HTTPException(400, str(e)) from None
         return {'id': version, 'new': is_new}
 
+    if mcp:
+        app.mount('/', mcp)  # last: it takes every path that is left
+
     return app
 
 
 def run(host, port):
     url = os.environ.get('VYFOCUS_PROMETHEUS')
     app = create_app(os.environ.get('VYFOCUS_DATA', 'data'), os.environ.get('VYFOCUS_TOKEN', ''),
-                     Prometheus(url, os.environ.get('VYFOCUS_PROMETHEUS_LABELS', '')) if url else None)
+                     Prometheus(url, os.environ.get('VYFOCUS_PROMETHEUS_LABELS', '')) if url else None,
+                     os.environ.get('VYFOCUS_MCP_TOKEN', ''))
     uvicorn.run(app, host=host, port=port, server_header=False)

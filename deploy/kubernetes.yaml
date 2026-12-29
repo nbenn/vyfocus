@@ -45,6 +45,10 @@ spec:
             - name: VYFOCUS_TOKEN
               valueFrom:
                 secretKeyRef: {name: vyfocus, key: token}
+            # Optional: lets LLMs ask at /mcp. Needs a second key `mcp-token` in the secret
+            - name: VYFOCUS_MCP_TOKEN
+              valueFrom:
+                secretKeyRef: {name: vyfocus, key: mcp-token, optional: true}
             # Both lines are optional: without them there are no live numbers
             - name: VYFOCUS_PROMETHEUS
               value: http://prometheus.monitoring.svc:9090

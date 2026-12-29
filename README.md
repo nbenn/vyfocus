@@ -6,9 +6,11 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 
 - **Who may reach what**: one table of all firewall zones, or of the interfaces if there are no zones, for IPv4 and IPv6. It is computed from the whole path of a packet (state policy, base chains, zone rule sets, jumps), not only looked up by rule set name.
 - **The rules behind each cell**, with group members and host names filled in.
-- **Everything else in the config**: networks, NAT, DHCP, DNS, NTP, WireGuard, static routes and BGP. Settings that vyfocus doesn't know are listed as they are, never dropped.
+- **Everything else in the config**: networks, NAT, DHCP, DNS, VPNs, routing and its policies, VRRP, load balancing, users, containers and more. Settings that vyfocus doesn't know are listed as they are, never dropped.
+- **Search** in the whole config. An IPv4 address also finds the networks and ranges it is in.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
 - **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
+- **Questions from an LLM** through MCP, answered by the same evaluation of the firewall.
 - **Several routers** in one place: a start page with all of them, and two routers can be compared with each other.
 
 Secrets (passwords, keys, tokens) are removed as the first step, before anything is shown or stored.
@@ -44,6 +46,16 @@ changed settings:
 
 The exit code is 0 if nothing changed, 1 if something did and 2 on errors. With `--access`, only a change of who may reach what counts, so a CI job can ask for a second look at exactly those changes.
 
+## Is this allowed?
+
+```console
+$ python3 vyfocus.pyz check examples/home.set 192.0.2.80 192.0.2.10 445
+accept: 192.0.2.80 (scanner), things -> 192.0.2.10 (nas), lan, tcp 445
+  accept by rule 10 of THINGS-LAN
+```
+
+`-p udp` or `-p ping` for something other than TCP. The exit code is 0 if it is allowed.
+
 ## Web version
 
 One container, no database. [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is an example for k3s; with Docker:
@@ -55,6 +67,7 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 | Variable | |
 |---|---|
 | `VYFOCUS_TOKEN` | needed to send configs; without it, uploads are off |
+| `VYFOCUS_MCP_TOKEN` | needed for LLMs to ask at `/mcp`; without it, that is off |
 | `VYFOCUS_PROMETHEUS` | address of a Prometheus, for the live numbers (optional) |
 | `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="{router}"`; `{router}` becomes the name of the router |
 | `VYFOCUS_DATA` | folder for the configs, `/data` in the container |
@@ -78,6 +91,22 @@ python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" -
 ```
 set service monitoring prometheus node-exporter listen-address 192.0.2.1
 set service monitoring prometheus frr-exporter listen-address 192.0.2.1
+```
+
+## Ask an LLM
+
+vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, and compare versions. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
+
+With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/nbenn/vyfocus"`):
+
+```bash
+claude mcp add vyfocus -- vyfocus mcp /path/to/gateway.boot
+```
+
+With the web version, after setting `VYFOCUS_MCP_TOKEN`:
+
+```bash
+claude mcp add --transport http vyfocus https://vyfocus.home.example/mcp --header "Authorization: Bearer $MCP_TOKEN"
 ```
 
 ## What it understands

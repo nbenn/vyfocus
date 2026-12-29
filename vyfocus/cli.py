@@ -1,4 +1,4 @@
-"""Command line: vyfocus report | compare | strip | serve"""
+"""Command line: vyfocus report | compare | check | strip | serve | mcp"""
 import argparse
 import json
 import os
@@ -36,6 +36,23 @@ def _compare(args):
     return int(result['access_changed' if args.access else 'changed'])
 
 
+def _check(args):
+    from .check import as_text as text, check
+    result = check(_read(args.config), args.source, args.destination, args.protocol, args.port)
+    print(json.dumps(result, indent=1) if args.json else text(result))
+    return int(result['verdict'] != 'accept')
+
+
+def _mcp(args):
+    try:
+        from .assistant import Files, server
+    except ImportError as e:
+        raise ConfigError(f'"mcp" needs the web packages: pip install "vyfocus[web]" ({e.name} is missing)') from None
+    trees = {os.path.splitext(os.path.basename(c))[0]: load_file(c) for c in args.config}
+    server(Files(trees)).run('stdio')
+    return 0
+
+
 def _strip(args):
     _write(args.output, json.dumps(_read(args.config), indent=1) + '\n')
     return 0
@@ -69,6 +86,20 @@ def main(argv=None):
     c.add_argument('--access', action='store_true', help='exit with 1 only if who may reach what changes')
     c.add_argument('--json', action='store_true')
     c.set_defaults(run=_compare)
+
+    c = commands.add_parser('check', help='may one address open a connection to another?',
+                            description='Exit code: 0 allowed, 1 not (or not always), 2 error')
+    c.add_argument('config', help=formats)
+    c.add_argument('source', help='address that opens the connection')
+    c.add_argument('destination')
+    c.add_argument('port', nargs='?', type=int)
+    c.add_argument('-p', '--protocol', default='tcp', help='tcp (default), udp, ping, ...')
+    c.add_argument('--json', action='store_true')
+    c.set_defaults(run=_check)
+
+    c = commands.add_parser('mcp', help='answer the questions of an LLM (MCP over stdin and stdout)')
+    c.add_argument('config', nargs='+', help='configs; the file name becomes the name of the router')
+    c.set_defaults(run=_mcp)
 
     c = commands.add_parser('strip', help='remove the secrets from a config, output as JSON')
     c.add_argument('config', help=formats)
