@@ -64,10 +64,8 @@ class Stack:
         try:
             self.run('prometheus', PROMETHEUS,
                      options=('--volume', f'{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro'))
-            # Usually Loki looks for events older than 3 hours only on its disk, where a new one arrives after half an hour or
-            # more, and remembers for a while that there was nothing. The tests can't wait for that
-            self.run('loki', LOKI, '-config.file=/etc/loki/local-config.yaml', '-querier.query-ingesters-within=0',
-                     '-querier.cache-results=false')
+            # Without its cache, which would remember for a while that there was nothing
+            self.run('loki', LOKI, '-config.file=/etc/loki/local-config.yaml', '-querier.cache-results=false')
             self.ready()
         except BaseException:
             self.__exit__()
@@ -99,6 +97,8 @@ class Stack:
     @staticmethod
     def loki(query='{job="vyos"}', hours=48):
         """[(router, kind, time in nanoseconds, text)] by time"""
+        # It looks for events older than 3 hours only on its disk, where a new one usually arrives after half an hour or more
+        urllib.request.urlopen(urllib.request.Request(f'{LOKI_URL}/flush', b'', method='POST'), timeout=30).close()
         now = time.time_ns()
         found = ask(f'{LOKI_URL}/loki/api/v1/query_range', query=query, limit=5000, start=now - hours * 3600 * 10**9, end=now + 10**9)
         return sorted(((s['stream']['host'], s['stream']['kind'], int(t), text) for s in found for t, text in s['values']),
