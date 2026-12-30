@@ -10,7 +10,7 @@ Shows what a VyOS config does: who may reach what, why, and what changes when yo
 - **Everything else in the config**: networks, NAT, DHCP, DNS, VPNs, routing and its policies, VRRP, load balancing, users, containers and more. Settings that vyfocus doesn't know are listed as they are, never dropped.
 - **Search** in the whole config. An IPv4 address also finds the networks and ranges it is in.
 - **Compare two configs** and get the effect: `newly allows: things -> lan, tcp 445`.
-- **Live numbers and history** in the web version: load, memory, connections, traffic and BGP state from your Prometheus, and every config since the start.
+- **Live numbers and history** in the web version: traffic, processor, memory and the busiest rules, every config since the start, and graphs of the last hours and days if you have a Prometheus.
 - **What the router is doing**, if it sends that: packets per firewall rule, devices with a DHCP lease, WireGuard, IPsec and OpenVPN connections, VRRP, processor, memory, disk.
 - **What has happened there**: blocked packets and the rule behind each, logins, config changes, connections going up and down, new devices, failed services.
 - **Service health**: every service in the config, and whether it works, with a few numbers: DNS, DHCP ranges, time, VPNs, BGP, OSPF and BFD neighbours, HAProxy, certificates, containers and more. It also tells when a change of the config is not saved.
@@ -77,7 +77,7 @@ docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me gh
 |---|---|
 | `VYFOCUS_TOKEN` | needed to send anything to vyfocus; without it, uploads are off |
 | `VYFOCUS_MCP_TOKEN` | needed for LLMs to ask at `/mcp`; without it, that is off |
-| `VYFOCUS_PROMETHEUS` | address of a Prometheus, for the live numbers (optional) |
+| `VYFOCUS_PROMETHEUS` | address of a Prometheus, for graphs of the last hours and days (optional) |
 | `VYFOCUS_PROMETHEUS_LABELS` | what selects the router there, such as `node="{router}"`; `{router}` becomes the name of the router |
 | `VYFOCUS_DATA` | folder for the configs, `/data` in the container |
 
@@ -107,7 +107,7 @@ python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" -
 
 `strip` is optional, since the server removes secrets too, but with it they don't leave the machine.
 
-**Several routers**: send each config under its own name. A new name needs no setup; to remove a router, delete its folder in `/data`. For the live numbers, use the same names as in the labels of your Prometheus. Each router is looked at on its own: vyfocus doesn't follow traffic from one router to the next.
+**Several routers**: send each config under its own name. A new name needs no setup; to remove a router, delete its folder in `/data`. If you use Prometheus, take the same names as in its labels. Each router is looked at on its own: vyfocus doesn't follow traffic from one router to the next.
 
 ![Start page with two routers](docs/routers.jpg)
 

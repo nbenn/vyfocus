@@ -10,6 +10,7 @@ import time
 EVERY = 2       # seconds between two samples while somebody looks
 WATCHED = 10    # seconds since the page has asked
 KEEP = 180      # seconds
+STORE = 8       # seconds between two writes to the disk while somebody looks. Less than 10, the usual interval
 RECENT = 10     # seconds that count for "right now"
 MOST = 40       # rules. The page shows fewer, without those that VyOS has added itself
 
@@ -18,6 +19,7 @@ class Live:
     def __init__(self):
         self.samples = collections.defaultdict(collections.deque)  # {router: [(time, status)]}
         self.asked = {}
+        self.stored = {}
         self.lock = threading.Lock()
 
     def add(self, router, status, now=None):
@@ -31,6 +33,15 @@ class Live:
             while kept[0][0] < now - KEEP:
                 kept.popleft()
         return EVERY if now - self.asked.get(router, 0) < WATCHED else None
+
+    def due(self, router, now=None):
+        """Should the numbers that have just come go to the disk? Always, except for those in between while somebody looks"""
+        now = now or time.time()
+        with self.lock:
+            if now - self.asked.get(router, 0) < WATCHED and 0 <= now - self.stored.get(router, 0) < STORE:
+                return False
+            self.stored[router] = now
+            return True
 
     def show(self, router, now=None):
         """Rates between the samples, None if there are not enough. Notes that somebody looks"""

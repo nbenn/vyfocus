@@ -1,4 +1,4 @@
-/** Start page: live numbers if there is a Prometheus, and what deserves a look */
+/** Start page: live numbers, and what deserves a look */
 import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick, Network, Route, Server, ShieldCheck, Timer, Waypoints, Siren } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"

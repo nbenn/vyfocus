@@ -1,4 +1,4 @@
-"""The web page: for each router the newest config, its history and live numbers from Prometheus.
+"""The web page: for each router the newest config, its history, what the router is doing, and graphs from Prometheus.
 
 It never contacts a router. Configs come in by `POST /api/config/<router>`. What the router is doing comes in like to
 a Pushgateway, `PUT /metrics/job/vyos/instance/<router>`, and events like to Loki, `POST /loki/api/v1/push`.
@@ -185,8 +185,10 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
 
         def store_it():
             found = receive.numbers(text)
-            store(router).set_status(found)
-            return recent.add(router, found)
+            known, often = store(router), recent.add(router, found)
+            if recent.due(router):
+                known.set_status(found)
+            return often
         often = await handle(store_it)
         return Response(status_code=202, headers={INTERVAL: str(often)} if often else None)
 

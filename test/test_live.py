@@ -30,6 +30,14 @@ class Rates(unittest.TestCase):
         self.assertIsNone(live.add('b', sample(3), 1002))
         self.assertIsNone(live.add('a', sample(30), 1030))
 
+    def test_not_every_sample_goes_to_the_disk(self):
+        live = Live()
+        self.assertEqual([live.due('a', t) for t in (1000, 1001)], [True, True])  # nobody looks
+        live.show('a', 1002)
+        self.assertEqual([live.due('a', t) for t in (1003, 1005, 1007, 1009, 1011)], [False, False, False, True, False])
+        self.assertTrue(live.due('b', 1005))
+        self.assertTrue(live.due('a', 1013))  # nobody looks any more
+
     def test_counters_start_again(self):
         live = Live()
         live.add('a', sample(100, 900, packets=900), 1000)

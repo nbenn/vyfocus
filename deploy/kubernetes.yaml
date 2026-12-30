@@ -1,4 +1,4 @@
-# Example for k3s or any other Kubernetes. Change the host name, the token and the Prometheus address.
+# Example for k3s or any other Kubernetes. Change the host name.
 #
 #   kubectl create namespace vyfocus
 #   kubectl -n vyfocus create secret generic vyfocus --from-literal=token="$(openssl rand -hex 32)"
@@ -59,11 +59,11 @@ spec:
             # - name: VYFOCUS_OIDC_CLIENT_SECRET
             #   valueFrom:
             #     secretKeyRef: {name: vyfocus, key: oidc}
-            # Both lines are optional: without them there are no live numbers
-            - name: VYFOCUS_PROMETHEUS
-              value: http://prometheus.monitoring.svc:9090
-            - name: VYFOCUS_PROMETHEUS_LABELS
-              value: node="{router}"  # {router} becomes the name under which the config was sent
+            # Graphs of the last hours and days, if you have a Prometheus. The live numbers come without it
+            # - name: VYFOCUS_PROMETHEUS
+            #   value: http://prometheus.monitoring.svc:9090
+            # - name: VYFOCUS_PROMETHEUS_LABELS
+            #   value: node="{router}"  # {router} becomes the name under which the config was sent
           readinessProbe:
             httpGet: {path: /healthz, port: 8080}
           livenessProbe:
