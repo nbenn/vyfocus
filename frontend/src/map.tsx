@@ -1,5 +1,5 @@
 /** The network as a picture: the internet on the left, the router, and the zones with their networks on the right */
-import { ArrowRight, Focus, Globe, KeyRound, Network as NetworkIcon, Waypoints } from "lucide-react"
+import { ArrowRight, Globe, KeyRound, Network as NetworkIcon, Router, Waypoints } from "lucide-react"
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
 import { CellSheet, KINDS, zoneTitle } from "./access"
 import { bits, type Cell, type Family, inside, type Kind, type Model, type Network, type Stats, type Zone, zoned } from "./data"
@@ -50,7 +50,7 @@ export function MapPage({ model, stats }: { model: Model; stats: Stats | null })
           {outside.map((z) => node(z, <Globe />, <Networks zone={z} model={model} stats={stats} />))}
           {!outside.length && <p className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground">No interface translates addresses to the internet, so vyfocus can't tell where it is.</p>}
         </div>
-        <div data-router className="relative">{router && node(router, <Focus />, <div className="text-sm text-muted-foreground">{model.host}</div>)}</div>
+        <div data-router className="relative">{router && node(router, <Router />, <div className="text-sm text-muted-foreground">{model.host}</div>)}</div>
         <div className="relative space-y-3">{zones.map((z) => node(z, networks(model, z).every((n) => n.type === "wireguard" || n.type === "vti" || n.type === "openvpn") && networks(model, z).length ? <KeyRound /> : <NetworkIcon />, <Networks zone={z} model={model} stats={stats} />))}</div>
       </div>
       <CellSheet cell={open} model={model} family={family} close={() => setOpen(null)} />

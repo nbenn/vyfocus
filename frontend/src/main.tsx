@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Boxes, Focus, GitCompareArrows, History, Globe, HeartPulse, KeyRound, Laptop, LayoutDashboard, LayoutGrid, ListTree, LogOut, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
+import { ArrowRightLeft, Boxes, GitCompareArrows, History, Globe, HeartPulse, KeyRound, Laptop, LayoutDashboard, LayoutGrid, ListTree, LogOut, type LucideIcon, Map as MapIcon, Moon, MoreHorizontal, Network, Route, Scale, Server, Settings, ShieldCheck, Signpost, Sun } from "lucide-react"
 import { type ReactNode, StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { AccessPage } from "./access"
@@ -12,6 +12,7 @@ import { OverviewPage } from "./overview"
 import { DhcpPage, DnsPage, NatPage, NetworksPage, RestPage, RoutingPage, RulesPage, VpnPage } from "./pages"
 import { ServicesPage } from "./services"
 import { SearchBox } from "./search"
+import logo from "./logo.svg"
 import { StatusContext, useFetchedStatus } from "./status"
 import { Tables } from "./tables"
 import { RoutersPage, useStats } from "./routers"
@@ -106,7 +107,7 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
     <StatusContext.Provider value={version ? null : status}><div className="min-h-screen lg:grid lg:grid-cols-[15.5rem_1fr]">
       <aside className="flex flex-col border-b bg-sidebar lg:sticky lg:top-0 lg:h-screen lg:border-r lg:border-b-0">
         <div className="flex items-center gap-3 px-5 pt-5 pb-4">
-          <span className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground"><Focus className="size-5" /></span>
+          <img src={logo} alt="" className="size-9" />
           <div className="min-w-0"><div className="truncate font-semibold">{title}</div><div className="truncate text-xs text-muted-foreground">{model.domain || "VyOS"}</div></div>
           {theme}
         </div>
@@ -151,5 +152,8 @@ function RouterView({ router, routers, live, theme }: { router?: Router; routers
     </div></StatusContext.Provider>
   )
 }
+
+// Set here, since the build puts pictures into the page only when the code imports them
+document.head.append(Object.assign(document.createElement("link"), { rel: "icon", href: logo }))
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>)

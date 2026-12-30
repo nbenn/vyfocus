@@ -1,8 +1,9 @@
 /** Start page with several routers: a card for each */
-import { AlertTriangle, CheckCircle2, CircleHelp, Focus, Route } from "lucide-react"
+import { AlertTriangle, CheckCircle2, CircleHelp, Route } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { duration, get, type Router, type Stats, when } from "./data"
 import { cn } from "./lib/utils"
+import logo from "./logo.svg"
 import { Nothing } from "./parts"
 
 /** Live numbers of a router, asked for again and again */
@@ -26,7 +27,7 @@ export function RoutersPage({ routers, live, unknown, theme }: { routers: Router
   return (
     <main className="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6 lg:p-8">
       <div className="flex items-center gap-3">
-        <span className="grid size-9 place-items-center rounded-lg bg-primary text-primary-foreground"><Focus className="size-5" /></span>
+        <img src={logo} alt="" className="size-9" />
         <h1 className="text-xl font-semibold">Routers</h1>{theme}
       </div>
       {unknown && <Nothing>There is no router called {unknown}.</Nothing>}

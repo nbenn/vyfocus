@@ -261,4 +261,4 @@ cd frontend && npm ci && npm run dev
 
 ## Licence and credits
 
-GPL-3.0. The look and some components of the web page come from [VyManager](https://github.com/Community-VyProjects/VyManager) (GPL-3.0), which can also edit the config; those are based on [shadcn/ui](https://ui.shadcn.com) (MIT). The idea comes from [pfFocus](https://github.com/TKCERT/pfFocus).
+GPL-3.0. The look and some components of the web page come from [VyManager](https://github.com/Community-VyProjects/VyManager) (GPL-3.0), which can also edit the config; those are based on [shadcn/ui](https://ui.shadcn.com) (MIT). The logo is that of [olmplane](https://github.com/olmplane). The idea comes from [pfFocus](https://github.com/TKCERT/pfFocus).
