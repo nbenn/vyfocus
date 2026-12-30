@@ -19,7 +19,7 @@ test = ["vyfocus[web]"]
 
 [project.scripts]
 vyfocus = "vyfocus.cli:main"
-vyfocus-exporter = "vyfocus.exporter.cli:main"
+vyfocus-exporter = "vyfocus.exporter.__main__:main"
 
 [project.urls]
 Source = "https://github.com/nbenn/vyfocus"

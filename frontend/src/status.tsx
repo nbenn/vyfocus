@@ -26,7 +26,7 @@ export function useFetchedStatus(router: string) {
     let current = true
     const load = () => get<Status | null>(`/api/routers/${router}/status`).then((s) => { if (current) setStatus(s) }, () => { /* the age shows that it is old */ })
     load()
-    const timer = setInterval(load, 30_000)
+    const timer = setInterval(() => { if (!document.hidden) load() }, 10_000)
     return () => { current = false; clearInterval(timer) }
   }, [router])
   return status

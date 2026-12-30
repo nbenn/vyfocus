@@ -14,6 +14,7 @@ import select
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -205,17 +206,37 @@ def traffic(lab):
     send(lab['files'], 'probes.json', try_all(lab['probes']))
 
 
+def cost(cli):
+    """CPU time of a slow and a quick round, and of finding out that an exporter is running, in seconds"""
+    def used(action, times):
+        before = cli._cpu()
+        for _ in range(times):
+            action()
+        return round((cli._cpu() - before) / times, 4)
+    with tempfile.TemporaryDirectory() as folder:
+        options = cli.settings(cli.SETTINGS)
+        del options['vyfocus']  # it doesn't know this name
+        exporter = cli.Exporter({**options, 'name': 'cost', 'textfile': folder, 'state': folder})
+        exporter.state.set(events={options['loki']['url']: int(time.time()) - 10})
+
+        def slow():
+            exporter.found = None
+            print(exporter.round())
+
+        def quick():
+            exporter.changed = False
+            print(exporter.round())
+        out = {'slow': used(slow, 3), 'quick': used(quick, 10)}
+    out['start'] = used(lambda: sh('/config/vyfocus/vyfocus-exporter.pyz', check=False), 5)
+    out['running'] = sh('pgrep', '-fc', 'vyfocus-exporter.pyz$', check=False).strip()
+    # Of one core, with a round every 10 seconds and a slow one every 5 minutes
+    return out | {'percent': round((out['slow'] + 29 * out['quick'] + 5 * out['start']) / 3, 2)}
+
+
 def status(lab):
-    exporter = '/config/vyfocus/vyfocus-exporter.pyz'
-    cost = []
-    for _ in range(3):
-        before, start = os.times(), time.time()
-        sh(exporter, check=False)
-        after = os.times()
-        cost.append({'cpu': round(sum(after[2:4]) - sum(before[2:4]), 2), 'seconds': round(time.time() - start, 2)})
-    send(lab['files'], 'cost.json', sorted(cost, key=lambda c: c['cpu'])[1])
-    sys.path.insert(0, exporter)
-    from vyfocus.exporter import journal, numbers
+    sys.path.insert(0, '/config/vyfocus/vyfocus-exporter.pyz')
+    from vyfocus.exporter import cli, journal, numbers
+    send(lab['files'], 'cost.json', cost(cli))
     answers = {}
 
     def run(*command):

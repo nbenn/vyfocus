@@ -120,10 +120,10 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 
 ## The exporter
 
-`vyfocus-exporter.pyz` runs on the router once a minute. It is one file from the [releases](https://github.com/nbenn/vyfocus/releases), and only reads. It sends
+`vyfocus-exporter.pyz` runs on the router. It is one file from the [releases](https://github.com/nbenn/vyfocus/releases), and only reads. Every 10 seconds it sends
 
 - the **config** without its secrets, after each commit, and again if vyfocus missed it,
-- **numbers**, with the scripts behind the `show` commands and `nft`: rule counters, leases, VPNs, services, processor, memory, disk and more,
+- **numbers**: rule counters, leases, VPNs, services, processor, memory, disk and more,
 - **events**, from the journal of the router: sentences such as "failed login as admin from 203.0.113.99" and the addresses and ports of blocked packets, never lines of the log.
 
 It uses the formats of Prometheus and Loki, so the same data can go to vyfocus, to your Grafana, or to both:
@@ -141,6 +141,7 @@ vyfocus needs neither Prometheus nor Loki. It keeps the newest numbers and the e
 
 ```toml
 # name = "gateway"         # otherwise the host name
+# interval = 10            # seconds, from 1 to 60
 
 [vyfocus]
 url = "https://vyfocus.home.example"
@@ -159,14 +160,18 @@ The file has a token in it, so only root and the group of the commit hook should
 sudo chown root:vyattacfg /config/vyfocus/exporter.toml && sudo chmod 640 /config/vyfocus/exporter.toml
 ```
 
-`sudo /config/vyfocus/vyfocus-exporter.pyz show` prints what it would send. Then let the task scheduler run it:
+`sudo /config/vyfocus/vyfocus-exporter.pyz show` prints what it would send. Then let the task scheduler start it:
 
 ```
 set system task-scheduler task vyfocus executable path /config/vyfocus/vyfocus-exporter.pyz
 set system task-scheduler task vyfocus interval 1m
 ```
 
-Problems are in `journalctl -t vyfocus-exporter`. With [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) as commit hook, a new config arrives at once instead of within a minute.
+It stays running. The scheduler only looks every minute whether it is still there, so leave the interval at `1m`. After an update of the file or its settings it starts again by itself, and it ends when you delete the task.
+
+**What it costs:** rule counters, leases, WireGuard, DNS, load, BGP and OSPF are cheap to read. The scripts behind the `show` commands of VyOS are not, so everything that needs them (services, IPsec, OpenVPN, VRRP, certificates, containers and so on) is read every 5 minutes, and within about a minute after an event that may have changed it. `vyos_exporter_cpu_seconds_total` tells how much CPU time it takes.
+
+Problems are in `journalctl -t vyfocus-exporter`. With [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) as commit hook, a new config arrives at once instead of a few seconds later.
 
 **For Prometheus**, let node-exporter pick up the numbers. The names of devices and their addresses are left out there, only vyfocus gets them.
 
@@ -174,7 +179,7 @@ Problems are in `journalctl -t vyfocus-exporter`. With [deploy/vyos-post-commit.
 set service monitoring prometheus node-exporter collectors textfile
 ```
 
-The names of the metrics are those of [vyos-exporter](https://github.com/shedrachokonofua/vyos-exporter) where it has the same ones. `vyos_exporter_last_run_cpu_seconds` tells what a run costs.
+The names of the metrics are those of [vyos-exporter](https://github.com/shedrachokonofua/vyos-exporter) where it has the same ones.
 
 **Other senders** work too: vyfocus takes numbers like a Pushgateway (`PUT /metrics/job/<job>/instance/<router>`) and events like Loki (`POST /loki/api/v1/push`, only as JSON, with the labels `host`, `kind` and `level`). It is not a database for them, so Grafana can't read from it.
 

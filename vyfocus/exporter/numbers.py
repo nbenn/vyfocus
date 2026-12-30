@@ -1,13 +1,15 @@
 """What the router is doing right now: rule counters, DHCP leases, VPNs, services, disk.
 
-Mostly from the scripts behind the `show` commands of VyOS. Each function reads one part. `show` runs such a script
-with --raw, `active` tells whether a unit of systemd runs.
+Each function reads one part. Those in QUICK cost next to nothing. For the others, `show` runs one of the scripts behind
+the `show` commands of VyOS with --raw. Each of these takes 0.1 to 0.2 s of CPU time, so they run rarely, and only for
+what is in use: `active` tells whether a unit of systemd runs.
 """
 import csv
 import datetime
 import json
 import os
 import re
+import socket
 import subprocess
 
 from ..config import ConfigError
@@ -32,6 +34,11 @@ UNITS = (
 
 def run(*command):
     """Output of a command, None if it fails. The task scheduler looks for commands in /usr/bin and /bin only"""
+    if command[0] in WITHOUT_PROCESS:
+        try:
+            return WITHOUT_PROCESS[command[0]](*command[1:])
+        except (OSError, ValueError):
+            return None
     paths = {**os.environ, 'PATH': os.environ.get('PATH', '/usr/bin:/bin') + ':/usr/sbin:/sbin'}
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=paths)
@@ -40,16 +47,41 @@ def run(*command):
     return done.stdout if done.returncode == 0 else None
 
 
-def collect(run=run):
-    """-> (what could be read, names of the parts that gave an answer this program doesn't understand)"""
-    out, failed = {}, []
+def _cat(path):
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return f.read()
+
+
+def _kea(family, command):
+    """Asks the DHCP server, as VyOS does it (kea.py there)"""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(f'/run/kea/dhcp{family}-ctrl-socket')
+        s.sendall(json.dumps({'command': command}).encode())
+        answer = b''
+        while data := s.recv(65536):
+            answer += data
+    return answer.decode()
+
+
+WITHOUT_PROCESS = {'cat': _cat, 'kea': _kea}
+
+
+def collect(run=run, before=None):
+    """-> (what could be read, names of the parts that gave an answer this program doesn't understand)
+
+    before: such an answer. Then only the quick parts are read again, and of these the ones that had something"""
+    out, failed = ({}, []) if before is None else (dict(before[0]), list(before[1]))
 
     def show(script, *args):
         return _json(run(OP_MODE + script, *args, '--raw'))
 
-    def active(unit):
-        return any(u['unit'].startswith(unit) and u['state'] == 'active' for u in out.get('units', []))
+    def active(unit, *others):
+        return any(u['unit'].startswith(unit) and u['state'] in ('active', *others) for u in out.get('units', []))
     for name, part in PARTS.items():
+        if before is not None and (name not in QUICK or before[0].get(name) in (None, [])):
+            continue
+        out.pop(name, None)
         try:
             found = part(run, show, active)
             if not (found is None or found is False or found == {} or found == ''):
@@ -64,7 +96,7 @@ def _json(text):
 
 
 def version(run, show, active):
-    found = show('version.py', 'show')
+    found = _json(run('cat', '/usr/share/vyos/version.json'))
     return found and found['version']
 
 
@@ -129,15 +161,19 @@ def lists(run, show, active):
 
 
 def leases(run, show, active):
-    answers = [show('dhcp.py', 'show_server_leases', '--family', f) for f in ('inet', 'inet6')]
-    if answers == [None, None]:
-        return None
-
-    def text(value):
-        return '' if value in (None, '-') else str(value)
-    return [{'address': x['ip'], 'name': text(x.get('hostname')), 'mac': text(x.get('mac')),
-             'pool': text(x.get('pool')), 'end': x.get('end')} for a in answers for x in a or []
-            if x.get('state', 'active') == 'active']
+    out, known = [], False
+    for family in '46':
+        found, config = (_json(run('kea', family, c)) for c in (f'lease{family}-get-all', 'config-get'))
+        if not found or not config:
+            continue
+        known = True
+        pools = {s['id']: n['name'] for n in config['arguments'][f'Dhcp{family}'].get('shared-networks', [])
+                 for s in n.get(f'subnet{family}', [])}
+        # The result is 3 if there are none. State 0 is an active lease
+        out += [{'address': x['ip-address'] + (f"/{x['prefix-len']}" if x.get('type') == 'IA_PD' else ''),
+                 'name': x.get('hostname', '').rstrip('.'), 'mac': x.get('hw-address', ''), 'pool': pools.get(x['subnet-id'], ''),
+                 'end': x['cltt'] + x['valid-lft']} for x in found.get('arguments', {}).get('leases', []) if x['state'] == 0]
+    return out if known else None
 
 
 def wireguard(run, show, active):
@@ -158,12 +194,14 @@ def wireguard(run, show, active):
 
 
 def ipsec(run, show, active):
-    found = show('ipsec.py', 'show_connections')
+    found = active('strongswan') and show('ipsec.py', 'show_connections')
     return found and [{'name': c['ike_connection_name'], 'up': c['ike_connection_state'] == 'up',
                        'tunnels': [{'name': t['name'], 'up': t['state'] == 'up'} for t in c['children']]} for c in found]
 
 
 def openvpn(run, show, active):
+    if not active('openvpn@', 'failed', 'activating', 'inactive'):
+        return None
     answers = [show('openvpn.py', 'show', '--mode', m) for m in ('server', 'client', 'site_to_site')]
     if answers == [None] * 3:
         return None
@@ -173,7 +211,7 @@ def openvpn(run, show, active):
 
 
 def vrrp(run, show, active):
-    found = show('vrrp.py', 'show_summary')
+    found = active('keepalived') and show('vrrp.py', 'show_summary')
     return found and [{'group': d['iname'], 'interface': d['ifp_ifname'], 'state': VRRP.get(d['state'], 'unknown'),
                        'priority': d['effective_priority'], 'since': float(d['last_transition'])}
                       for d in (x['data'] for x in found)]
@@ -324,3 +362,4 @@ def update(run, show, active):
 PARTS = {f.__name__: f for f in (units, version, uptime, memory, load, cores, disk, rules, lists, leases, wireguard, ipsec,
                                  openvpn, vrrp, dns, dynamic_dns, ranges, clock, certificates, backends, uplinks, containers,
                                  sessions, neighbors, suricata, unsaved, update)}
+QUICK = ('uptime', 'memory', 'load', 'rules', 'leases', 'wireguard', 'dns', 'clock', 'neighbors', 'unsaved', 'update')

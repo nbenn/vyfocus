@@ -1,8 +1,12 @@
-"""vyfocus-exporter: sends numbers, events and the config of this router. Runs on VyOS as root, once a minute.
+"""vyfocus-exporter: sends numbers, events and the config of this router. Runs on VyOS as root.
+
+The task scheduler starts it every minute. It stays, and ends when it has a new version or new settings, or when the
+scheduler doesn't call any more. So it needs no service of its own, which VyOS would lose with an update.
 
 Settings, all optional, in /config/vyfocus/exporter.toml:
 
     name = "gateway"             # of this router, otherwise its host name
+    interval = 10                # seconds
     textfile = "/run/node_exporter/collector"    # numbers for Prometheus, if this folder exists
 
     [vyfocus]
@@ -17,7 +21,6 @@ Settings, all optional, in /config/vyfocus/exporter.toml:
 """
 import argparse
 import base64
-import fcntl
 import functools
 import json
 import os
@@ -34,12 +37,16 @@ import urllib.request
 
 from .. import __version__
 from ..config import ConfigError, load
-from . import journal, metrics, numbers
+from . import alone, journal, metrics, numbers
 
 SETTINGS = '/config/vyfocus/exporter.toml'
 STATE = '/var/lib/vyfocus-exporter'
-KNOWN = {'name': str, 'textfile': str, 'state': str, 'vyfocus': {'url': str, 'token': str},
+KNOWN = {'name': str, 'interval': int, 'textfile': str, 'state': str, 'vyfocus': {'url': str, 'token': str},
          'loki': {'url': str, 'token': str, 'user': str, 'password': str, 'tenant': str}}
+SLOW = 300          # seconds until everything is read again, not only the quick parts
+SOON = 60           # the same after an event that may have changed something
+CHANGES = ('connection', 'health', 'config')  # such events
+PAUSE = 60          # after something went wrong, before it is tried again
 LATE = 5            # seconds until everything is in the journal
 FIRST = 86400       # how far to look back the first time
 LONGEST = 7 * 86400
@@ -68,7 +75,9 @@ def settings(path):
     for part in ('vyfocus', 'loki'):
         if part in found and not found[part].get('url', '').startswith(('https://', 'http://')):
             raise ConfigError(f'{path}: [{part}] needs a url')
-    return {'name': socket.gethostname().partition('.')[0], 'textfile': '/run/node_exporter/collector', 'state': STATE, **found}
+    if not 1 <= found.get('interval', 10) <= 60:
+        raise ConfigError(f'{path}: interval is in seconds, from 1 to 60')
+    return {'interval': 10, 'name': socket.gethostname().partition('.')[0], 'textfile': '/run/node_exporter/collector', 'state': STATE, **found}
 
 
 def _known(found, known, path):
@@ -92,7 +101,7 @@ def send(target, method, path, data, kind):
         headers['X-Scope-OrgID'] = target['tenant']
     url = target['url'].rstrip('/') + path
     try:
-        urllib.request.urlopen(urllib.request.Request(url, data.encode(), headers, method=method), timeout=20).close()
+        urllib.request.urlopen(urllib.request.Request(url, data.encode(), headers, method=method), timeout=10).close()
     except urllib.error.HTTPError as e:
         with e:
             text = e.read(200).decode(errors='replace').strip()
@@ -119,7 +128,8 @@ def write_file(path, text):
 
 
 class State:
-    """What has been delivered: {config: mark, events: {url: time}}"""
+    """What has been delivered: {config: mark, events: {url: time}}. The file is up to a minute old, to go easy on the
+    disk: events that are sent a second time do no harm"""
 
     def __init__(self, folder):
         os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -129,10 +139,16 @@ class State:
                 self.data = json.load(f)
         except (FileNotFoundError, ValueError):
             self.data = {}
+        self.saved = time.monotonic()
 
     def set(self, **more):
         self.data |= more
+        if time.monotonic() - self.saved > 60:
+            self.save()
+
+    def save(self):
         write_file(self.path, json.dumps(self.data))
+        self.saved = time.monotonic()
 
 
 def config(run):
@@ -144,64 +160,124 @@ def config(run):
 def send_config(target, name, run):
     text = config(run)
     if not text:
-        raise SendError('the config cannot be read')
+        raise ConfigError('the config cannot be read')
     send(target, 'POST', f'/api/config/{urllib.parse.quote(name)}', text, 'application/json')
 
 
-def once(options, run=numbers.run, now=None):
-    """-> what went wrong"""
-    now, name, state, problems = int(now or time.time()), options['name'], State(options['state']), []
-    vyfocus, loki = options.get('vyfocus'), options.get('loki')
+class Exporter:
+    def __init__(self, options, run=numbers.run):
+        self.options, self.run, self.state = options, run, State(options['state'])
+        self.targets = [options[t] for t in ('vyfocus', 'loki') if t in options]
+        self.found = None       # the last numbers
+        self.full = 0           # when all of them were read
+        self.changed = False    # an event since then
+        self.paused = {}        # {address or action: until when}
+        self.problems = []
 
-    def attempt(action, *args):
+    def round(self, now=None):
+        """-> what went wrong"""
+        now, self.problems = int(now or time.time()), []
+        name, vyfocus = self.options['name'], self.options.get('vyfocus')
+        if vyfocus:
+            # The newest line of the commit log. Without one, the config goes out every hour
+            mark = next(iter((self.run('cat', COMMITS) or '').splitlines()), '') or f'hour {now // 3600}'
+            if self.state.data.get('config') != mark and self._attempt(vyfocus, send_config, vyfocus, name, self.run):
+                self.state.set(config=mark)
+        start = time.monotonic()
+        age = start - self.full
+        if self.found is None or age >= SLOW or (self.changed and age >= SOON):
+            self.found, self.full, self.changed = numbers.collect(self.run), start, False
+        else:
+            self.found = numbers.collect(self.run, self.found)
+        own = {'seconds': round(time.monotonic() - start, 3), 'cpu': round(_cpu(), 2)}
+        if os.path.isdir(self.options['textfile']):
+            self._attempt(None, write_file, os.path.join(self.options['textfile'], 'vyos.prom'),
+                          metrics.write(*self.found, own, personal=False))
+        if vyfocus:
+            self._attempt(vyfocus, self._send_numbers, vyfocus, metrics.write(*self.found, own))
+        spans = functools.cache(lambda since, until: journal.collect(self.run, since, until))
+        for target in self.targets:
+            self._attempt(target, self._send_events, target, spans, now - LATE)
+        return self.problems
+
+    def _attempt(self, target, action, *args):
+        """Not if the target, or this action, has failed a moment ago"""
+        url, what, now = target and target['url'], action.__name__, time.monotonic()
+        if any(self.paused.get(x, 0) > now for x in (url, what)):
+            return False
         try:
             action(*args)
             return True
-        except (SendError, ConfigError, OSError) as e:
-            problems.append(e)
-            return False
-    if vyfocus:
-        # The newest line of the commit log. Without one, the config goes out every hour
-        mark = next(iter((run('cat', COMMITS) or '').splitlines()), '') or f'hour {now // 3600}'
-        if state.data.get('config') != mark and attempt(send_config, vyfocus, name, run):
-            state.set(config=mark)
-    used, start = _cpu(), time.monotonic()
-    found, failed = numbers.collect(run)
-    own = {'seconds': round(time.monotonic() - start, 3), 'cpu': round(_cpu() - used, 3)}
-    if os.path.isdir(options['textfile']):
-        attempt(write_file, os.path.join(options['textfile'], 'vyos.prom'), metrics.write(found, failed, own, personal=False))
-    if vyfocus:
-        path = f'/metrics/job/vyos/instance/{urllib.parse.quote(name)}'
-        if not attempt(send, vyfocus, 'PUT', path, metrics.write(found, failed, own), 'text/plain; version=0.0.4'):
-            if getattr(problems[-1], 'status', 0) == 404:  # vyfocus doesn't know this router (any more)
-                state.set(config='')
-    spans = functools.cache(lambda since, until: journal.collect(run, since, until))
-    for target in filter(None, (vyfocus, loki)):
-        attempt(_events, target, name, state, spans, now - LATE)
+        except SendError as e:
+            self.problems.append(e)
+            if e.status not in (404, *REFUSED):  # it did answer, the rest may work
+                self.paused[url] = time.monotonic() + PAUSE
+        except (ConfigError, OSError) as e:
+            self.problems.append(e)
+            self.paused[what] = time.monotonic() + PAUSE
+        return False
+
+    def _send_numbers(self, target, text):
+        path = f"/metrics/job/vyos/instance/{urllib.parse.quote(self.options['name'])}"
+        try:
+            send(target, 'PUT', path, text, 'text/plain; version=0.0.4')
+        except SendError as e:
+            if e.status == 404:  # vyfocus doesn't know this router (any more)
+                self.state.set(config='')
+            raise
+
+    def _send_events(self, target, spans, end):
+        sent = self.state.data.setdefault('events', {})
+        since = max(end - LONGEST, min(end, sent.get(target['url'], end - FIRST)))
+        refused = None
+        for _ in range(SPANS):
+            if since >= end:
+                break
+            until = min(end, since + SPAN)
+            entries = spans(since, until)
+            self.changed = self.changed or any(labels['kind'] in CHANGES for _, labels, _ in entries)
+            for i in range(0, len(entries), BATCH):
+                try:
+                    send(target, 'POST', '/loki/api/v1/push', streams(entries[i:i + BATCH], self.options['name']), 'application/json')
+                except SendError as e:
+                    if e.status not in REFUSED:
+                        raise
+                    refused = e
+            since = until
+            sent[target['url']] = since
+            self.state.set(events=sent)
+        if refused:
+            raise refused
+
+
+def once(options, run=numbers.run, now=None):
+    """One round -> what went wrong"""
+    exporter = Exporter(options, run)
+    problems = exporter.round(now)
+    exporter.state.save()
     return problems
 
 
-def _events(target, name, state, spans, end):
-    sent = state.data.get('events', {})
-    since = max(end - LONGEST, min(end, sent.get(target['url'], end - FIRST)))
-    refused = None
-    for _ in range(SPANS):
-        if since >= end:
-            break
-        until = min(end, since + SPAN)
-        entries = spans(since, until)
-        for i in range(0, len(entries), BATCH):
-            try:
-                send(target, 'POST', '/loki/api/v1/push', streams(entries[i:i + BATCH], name), 'application/json')
-            except SendError as e:
-                if e.status not in REFUSED:
-                    raise
-                refused = e
-        since = until
-        sent[target['url']] = since
-        state.set(events=sent)
-    if refused:
-        raise refused
+def stay(options, files, still_wanted=alone.wanted):
+    """One round after the other, until one of the files changes or nobody wants it any more"""
+    def marks():
+        return [(s.st_mtime_ns, s.st_size, s.st_ino) if s else None for s in map(_stat, files)]
+    exporter, before = Exporter(options), marks()
+    try:
+        while marks() == before and still_wanted():
+            start = time.monotonic()
+            for problem in exporter.round():
+                _tell(problem)
+            time.sleep(max(1, options['interval'] - (time.monotonic() - start)))
+    finally:
+        exporter.state.save()
+
+
+def _stat(path):
+    try:
+        return os.stat(path)
+    except OSError:
+        return None
 
 
 def _cpu():
@@ -223,7 +299,7 @@ def main(argv=None):
     parser.add_argument('--version', action='version', version=__version__)
     parser.add_argument('--settings', default=SETTINGS, help=f'default: {SETTINGS}')
     parser.add_argument('what', nargs='?', default='all', choices=('all', 'config', 'show'),
-                        help='all: send everything that is new, for the task scheduler (default). config: only the config, '
+                        help='all: send everything that is new and stay, for the task scheduler (default). config: only the config, '
                              'for the commit hook. show: print the numbers and the events of the last hour, send nothing')
     args = parser.parse_args(argv)
     try:
@@ -239,15 +315,11 @@ def main(argv=None):
                 raise ConfigError(f'{args.settings} has no [vyfocus]')
             send_config(options['vyfocus'], options['name'], numbers.run)
             return 0
-        os.makedirs(options['state'], mode=0o700, exist_ok=True)
-        with open(os.path.join(options['state'], 'lock'), 'w') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return 0  # the last run is still busy
-            problems = once(options)
+        running = alone.lock()
+        if running:
+            with running:
+                stay(options, [os.path.realpath(sys.argv[0]), args.settings])
+        return 0
     except (ConfigError, SendError, OSError) as e:
-        problems = [e]
-    for problem in problems:
-        _tell(problem)
-    return int(bool(problems))
+        _tell(e)
+        return 1

@@ -97,14 +97,14 @@ def router(model, now=None, hours=2):
     entries = journal(now, hours)
 
     def journalctl(asked):
-        kind = 'kernel' if '_TRANSPORT=kernel' in asked else 'systemd' if '--identifier systemd' in asked else ''
         since, until = (int(re.search(rf'--{x}=@(\d+)', asked)[1]) for x in ('since', 'until'))
-        if '--priority=err' in asked:
-            return ''.join(json.dumps({'SYSLOG_IDENTIFIER': p, '__REALTIME_TIMESTAMP': str(int((now - 60 * i - 10) * 1e6))}) + '\n'
-                           for i, p in enumerate(('snmpd', 'snmpd', 'sshd', 'dhclient')) if since <= now - 60 * i - 10 <= until)
-        return ''.join(json.dumps({'MESSAGE': text, '_SYSTEMD_UNIT': unit, '__REALTIME_TIMESTAMP': str(int(t * 1e6))}) + '\n'
-                       for t, unit, text in entries
-                       if since <= t <= until and (unit == kind if kind else unit not in ('kernel', 'systemd')))
+        found = [(t, {'MESSAGE': text, 'PRIORITY': '6', 'SYSLOG_IDENTIFIER': unit.partition('.')[0], '_TRANSPORT': 'syslog',
+                      '_SYSTEMD_UNIT': unit} | {'kernel': {'_TRANSPORT': 'kernel', '_SYSTEMD_UNIT': None},
+                                                'systemd': {'_SYSTEMD_UNIT': 'init.scope'}}.get(unit, {})) for t, unit, text in entries]
+        found += [(now - 60 * i - 10, {'MESSAGE': 'private', 'PRIORITY': '3', 'SYSLOG_IDENTIFIER': p})
+                  for i, p in enumerate(('snmpd', 'snmpd', 'sshd', 'dhclient'))]
+        return ''.join(json.dumps({**entry, '__REALTIME_TIMESTAMP': str(int(t * 1e6))}) + '\n'
+                       for t, entry in sorted(found, key=lambda x: x[0]) if since <= t <= until)
 
     def nft(family):
         rules = [{'metainfo': {'json_schema_version': 1}}, {'chain': {'name': 'VYOS_STATE_POLICY'}},
@@ -124,8 +124,13 @@ def router(model, now=None, hours=2):
         found = [(h['address'], h['name'], h['mac']) for h in hosts]
         if version == 4 and model['dhcp']:
             found.append(('192.0.2.160', 'visitor-phone', '02:00:5e:00:53:99'))
-        return [{'ip': a, 'hostname': n, 'mac': m, 'pool': 'x', 'state': 'active', 'end': now + 3000 + i * 700}
-                for i, (a, n, m) in enumerate(found) if a]
+        entries = [{'ip-address': a, 'hostname': n and n + '.', 'hw-address': m, 'subnet-id': 1, 'state': 0,
+                    'cltt': now - 600, 'valid-lft': 3600 + i * 700} for i, (a, n, m) in enumerate(found) if a]
+        return {'result': 0 if entries else 3, 'arguments': {'leases': entries}}
+
+    def kea(version):
+        return {'result': 0, 'arguments': {f'Dhcp{version}': {'shared-networks': [
+            {'name': 'x', f'subnet{version}': [{'id': 1, 'subnet': 'private'}]}]}}}
 
     def wireguard(form):
         peers = [(w['name'], p) for w in model['wireguard'] for p in w['peers']]
@@ -148,6 +153,7 @@ def router(model, now=None, hours=2):
             *(unit(f'{u}.service', since=now - 1983500) for u in (
                 'pdns-recursor', 'chrony', 'isc-kea-dhcp4-server', 'ssh', 'strongswan', 'frr', 'keepalived', 'node_exporter',
                 'haproxy', 'vyos-wan-load-balance', 'accel-ppp@l2tp', 'suricata', 'vyos-domain-resolver')),
+            *(unit(f'openvpn@{i}.service', since=now - 90000) for i in openvpn),
             unit('ddclient.service', 'active', now - 90000), unit('squid.service', 'failed'),
             unit('nginx.service', 'inactive', load='not-found')]),
         'rec_control get-all': 'all-outqueries\t5210\ncache-hits\t61044\ncache-misses\t4980\nquestions\t81234\n'
@@ -171,7 +177,7 @@ def router(model, now=None, hours=2):
         'show bfd peers json': '% BFD is not running',
         'stat -c %Y': str(now - 7100),
         'motd.d/10-vyos-update': '---\nCurrent version: 2026.02\nUpdate available: \x1b[1;34m2026.03\x1b[0m\n---\n',
-        'version.py show': {'version': '2026.02', 'built_by': 'somebody'},
+        'cat /usr/share/vyos/version.json': {'version': '2026.02', 'built_by': 'somebody'},
         'cat /proc/stat': f'cpu 1 2 3\ncpu0 1 2 3\ncpu1 0 0 0\nbtime {now - 1983600}\n',
         'cat /config/archive/commits': f'|{now - 7000}|admin|cli|let the scanner in|\n|{now - 90000}|admin|cli|commit|\n',
         'cat /proc/meminfo': 'MemTotal:        4000000 kB\nMemFree:          200000 kB\nMemAvailable:    2600000 kB\n',
@@ -179,7 +185,7 @@ def router(model, now=None, hours=2):
         'cat /proc/uptime': '1983600.12 7000000.00\n',
         'df -Pk': 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda3 30000000 6100000 22300000 22% /x\n',
         'nft -j -t list table ip vyos_filter': nft('ipv4'), 'nft -j -t list table ip6 vyos_filter': nft('ipv6'),
-        'dhcp.py show_server_leases --family inet6': leases(6), 'dhcp.py show_server_leases --family inet ': leases(4),
+        'kea 4 lease4-get-all': leases(4), 'kea 6 lease6-get-all': leases(6), 'kea 4 config-get': kea(4), 'kea 6 config-get': kea(6),
         'wg show all latest-handshakes': wireguard(lambda i: now - 70 if i % 3 != 1 else 0),
         'wg show all transfer': wireguard(lambda i: f'{i * 700_000_000 + 52_000_000}\t{i * 90_000_000 + 7_000_000}'),
         'wg show all endpoints': wireguard(lambda i: '198.51.100.77:51820' if i % 3 != 1 else '(none)'),

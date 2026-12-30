@@ -111,7 +111,7 @@ export async function get<T>(path: string): Promise<T> {
   return answer.json()
 }
 
-/** Asks again every minute. An empty path asks nothing */
+/** Asks again every 10 seconds, as often as the exporter sends. An empty path asks nothing */
 export function useFetched<T>(path: string) {
   const [data, setData] = useState<T | undefined>(undefined)
   const [error, setError] = useState("")
@@ -120,7 +120,7 @@ export function useFetched<T>(path: string) {
     let current = true
     const load = () => get<T>(path).then((x) => { if (current) { setData(x); setError("") } }, (e) => { if (current) setError(e.message) })
     load()
-    const timer = setInterval(load, 60_000)
+    const timer = setInterval(() => { if (!document.hidden) load() }, 10_000)
     return () => { current = false; clearInterval(timer) }
   }, [path])
   return { data, error }

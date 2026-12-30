@@ -4,6 +4,7 @@
 alerts, and the addresses of blocked packets and alerts leave the router, never lines of the log.
 """
 import datetime
+import fnmatch
 import ipaddress
 import json
 import os
@@ -55,9 +56,10 @@ MESSAGES = [(unit, re.compile(pattern), kind, bad, text) for unit, pattern, kind
     ('kernel', r'\b((?:eth|wlan|wwan)\d+):? (?:NIC )?[Ll]ink is (?:[Uu]p)', 'connection', False, '{0}: link is back'),
     ('systemd', r"^(\S+)\.service: Failed with result '([\w-]+)'", 'health', True, 'service {0} failed: {1}'),
 )]
-UNITS = ('ssh.service', 'ssh@*.service', 'sshguard.service', 'frr.service', 'strongswan.service', 'keepalived.service',
+UNITS = re.compile('|'.join(fnmatch.translate(u) for u in (
+         'ssh.service', 'ssh@*.service', 'sshguard.service', 'frr.service', 'strongswan.service', 'keepalived.service',
          'ppp@*.service', 'dhclient@*.service', 'openvpn@*.service', 'ocserv.service', 'isc-kea-dhcp*-server.service',
-         'chrony.service')
+         'chrony.service')))
 
 
 def collect(run, since, until):
@@ -67,18 +69,18 @@ def collect(run, since, until):
     def add(time, kind, bad, text):
         if since * 1_000_000 <= time < until * 1_000_000:
             out.append((time, {'kind': kind, 'level': 'warning' if bad else 'info'}, text))
-    for time, unit, text in [*_journal(run, since, until, 'kernel', '_TRANSPORT=kernel'),
-                             *_journal(run, since, until, '', *(x for u in UNITS for x in ('--unit', u))),
-                             *_journal(run, since, until, 'systemd', '--identifier', 'systemd')]:
-        packet = blocked_packet(text) if unit == 'kernel' else None
-        found = message(unit, text)
+    for time, entry, text in _journal(run, since, until):
+        unit, program = entry.get('_SYSTEMD_UNIT') or '', str(entry.get('SYSLOG_IDENTIFIER') or '')
+        source = ('kernel' if entry.get('_TRANSPORT') == 'kernel' else 'systemd' if program == 'systemd' else
+                  unit if UNITS.match(unit) else '')
+        packet = blocked_packet(text) if source == 'kernel' else None
+        found = message(source, text) if source else None
         if packet:
             add(time, 'blocked', False, _line(packet, PACKET))
         elif found:
             add(time, *found)
-    for time, program, text in _journal(run, since, until, '', '--priority=err'):
         # Without the text: it could be anything. For SSH see the logins
-        if program and not program.startswith('sshd'):
+        if entry.get('PRIORITY') in ('0', '1', '2', '3') and program and not program.startswith('sshd'):
             add(time, 'error', False, f'{program[:60]} has logged errors')
     for time, text in _commits(run):
         add(time * 1_000_000, 'config', False, text)
@@ -100,7 +102,7 @@ def _alerts(run, since, until):
     if not log:
         return
     if log[1] == 'syslog':
-        lines = [text for _, _, text in _journal(run, since, until, '', '--unit', 'suricata.service')]
+        lines = [text for _, _, text in _journal(run, since, until, '--unit', 'suricata.service')]
     else:
         folder, name = os.path.split(os.path.join('/var/log/suricata', log[2]))
         # The file gets a new name when it is full, so there can be two for this span
@@ -127,9 +129,10 @@ def _alerts(run, since, until):
             continue
 
 
-def _journal(run, since, until, name, *what):
-    """[(time, `name` or else the unit or program, text)]"""
-    answer = run('journalctl', '--quiet', '--output=json', '--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER',
+def _journal(run, since, until, *what):
+    """[(time, fields, text)]. All of it at once: each call of journalctl opens every file of the journal"""
+    answer = run('journalctl', '--quiet', '--output=json',
+                 '--output-fields=MESSAGE,PRIORITY,_TRANSPORT,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER',
                  f'--since=@{since}', f'--until=@{until}', f'--lines={LINES}', *what)
     if answer is None:
         raise OSError('the journal cannot be read')
@@ -140,10 +143,7 @@ def _journal(run, since, until, name, *what):
             time, text = int(entry['__REALTIME_TIMESTAMP']), entry.get('MESSAGE')
         except (ValueError, KeyError, TypeError):
             continue
-        if '--priority=err' in what:
-            out.append((time, str(entry.get('SYSLOG_IDENTIFIER') or ''), ''))
-        elif isinstance(text, str):  # anything that isn't plain text comes as a list of numbers
-            out.append((time, name or entry.get('_SYSTEMD_UNIT') or '', text))
+        out.append((time, entry, text if isinstance(text, str) else ''))  # what isn't plain text comes as a list of numbers
     return out
 
 

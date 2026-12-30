@@ -27,7 +27,7 @@ token = "{TOKEN}"
 [loki]
 url = "http://{HOST}:3100"
 '''
-MOST_CPU = 5  # seconds for one run of the exporter
+MOST_CPU = 2  # percent of a core for the exporter
 TCP, UDP = (22, 25, 53, 80, 443, 445, 12345), (123, 12345, 51820)
 # The example keys of RFC 7748, chapter 6.1: of a device, and of the router
 KEY, PUBLIC = 'dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=', 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo='
@@ -248,7 +248,8 @@ def judge(name, results, store, now):
     out.expect(not missing, f'vyfocus gets all live numbers from Prometheus{_list(missing)}')
     out.expect(live.get('bgp_up') == lab.get('bgp', {}), f"and the state of BGP: {live.get('bgp_up')}")
     cost = results['cost']
-    out.expect(cost.get('cpu', 99) < MOST_CPU, f"one run of the exporter takes {cost.get('cpu')} s of CPU time, {cost.get('seconds')} s in all")
+    out.expect(cost.get('running', '0') != '0', 'the exporter stays running')
+    out.expect(cost.get('percent', 99) < MOST_CPU, f"the exporter takes {cost.get('percent')} % of a core, CPU seconds: {cost}")
     return out
 
 

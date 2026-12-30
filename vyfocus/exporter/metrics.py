@@ -85,8 +85,8 @@ TABLE = {
 }
 SYSTEM = ('version', 'update', 'uptime', 'load', 'cores', 'unsaved')
 COLLECTED = 'vyos_exporter_collector_success'
-OWN = {'seconds': ('vyos_exporter_last_run_seconds', 'Duration of the last collection'),
-       'cpu': ('vyos_exporter_last_run_cpu_seconds', 'CPU time of the last collection, with the commands it runs')}
+OWN = {'seconds': ('vyos_exporter_last_run_seconds', G, 'Duration of the last collection'),
+       'cpu': ('vyos_exporter_cpu_seconds_total', C, 'CPU time since the exporter started, with the commands it runs')}
 
 
 def label(part, field):
@@ -108,7 +108,7 @@ def _entries(status):
 
 
 def write(status, failed=(), own=None, personal=True):
-    """The text format of Prometheus. own: what this run took, {seconds, cpu}"""
+    """The text format of Prometheus. own: what the exporter itself takes, {seconds, cpu}"""
     entries, families = _entries(status), {}
 
     def add(name, kind, text, labels, value):
@@ -125,7 +125,7 @@ def write(status, failed=(), own=None, personal=True):
     for part in [*status, *failed]:
         add(COLLECTED, G, 'Was the answer of VyOS understood', {'collector': part}, part not in failed)
     for key, value in (own or {}).items():
-        add(OWN[key][0], G, OWN[key][1], {}, value)
+        add(*OWN[key], {}, value)
     lines = []
     for name, (kind, text, series) in families.items():
         lines += [f'# HELP {name} {text}', f'# TYPE {name} {kind}']

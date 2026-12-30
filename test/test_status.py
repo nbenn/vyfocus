@@ -74,7 +74,7 @@ class Metrics(unittest.TestCase):
             for private in ('visitor-phone', '02:00:5e', '198.51.100.77', 'kim'):
                 self.assertNotIn(private, text)
             self.assertIn('vyos_exporter_collector_success{collector="dns"} 0\n', text)
-            self.assertIn('vyos_exporter_last_run_cpu_seconds 0.25\n', text)
+            self.assertIn('vyos_exporter_cpu_seconds_total 0.25\n', text)
             series = [line.rpartition(' ')[0] for line in text.splitlines() if line[0] != '#']
             self.assertEqual(len(series), len(set(series)))  # node_exporter refuses the file otherwise
 

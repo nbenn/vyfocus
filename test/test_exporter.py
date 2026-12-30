@@ -8,7 +8,7 @@ from unittest import mock
 
 from test.fake_router import router
 from vyfocus.config import ConfigError, load_file
-from vyfocus.exporter import cli
+from vyfocus.exporter import alone, cli, numbers
 from vyfocus.model import build
 
 HOME = load_file(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'examples', 'home.set'))
@@ -56,13 +56,18 @@ class Exporter(unittest.TestCase):
         return f'http://127.0.0.1:{server.server_address[1]}'
 
     def once(self, now=NOW, commit='x'):
+        return cli.once(self.options, self.answers(commit), now)
+
+    def answers(self, commit='x'):
         answer = router(build(HOME), NOW, hours=30)
+        self.asked = []
 
         def run(*command):
+            self.asked.append(' '.join(command))
             if 'configuration' in command:
                 return json.dumps({'system': {'login': {'user': {'a': {'plaintext-password': 'hunter2'}}}}})
             return f'|{NOW - 7000}|admin|cli|{commit}|\n' if 'commits' in command[-1] else answer(*command)
-        return cli.once(self.options, run, now)
+        return run
 
     @staticmethod
     def events(server):
@@ -100,8 +105,8 @@ class Exporter(unittest.TestCase):
     def test_outage(self):
         """Each target gets everything once, whatever happens to the other one"""
         self.vyfocus.answers = dict.fromkeys(('/api/config/gateway', '/metrics/job/vyos/instance/gateway', '/loki/api/v1/push'), 503)
-        self.assertEqual(len(self.once(NOW - 7200)), 3)
-        self.assertEqual((self.vyfocus.got, len(self.once(NOW - 3600))), ([], 3))
+        self.assertEqual(len(self.once(NOW - 7200)), 1)
+        self.assertEqual((self.vyfocus.got, len(self.once(NOW - 3600))), ([], 1))
         self.vyfocus.answers = {}
         self.assertEqual(self.once(), [])
         self.assertEqual(len(self.configs(self.vyfocus)), 1)
@@ -111,7 +116,9 @@ class Exporter(unittest.TestCase):
 
     def test_long_outage(self):
         """A bit in every run"""
-        cli.State(self.options['state']).set(events={self.options['loki']['url']: NOW - 30 * 3600})
+        state = cli.State(self.options['state'])
+        state.set(events={self.options['loki']['url']: NOW - 30 * 3600})
+        state.save()
         self.once()
         self.assertLess(max(int(e[1]) for e in self.events(self.loki)), (NOW - 5 * 3600) * 10**9)
         self.once()
@@ -133,10 +140,81 @@ class Exporter(unittest.TestCase):
         self.once()
         self.assertEqual(len(self.configs(self.vyfocus)), 2)
 
+    def test_rounds(self):
+        """Most rounds start none of the slow scripts of VyOS"""
+        clock = self.enterContext(mock.patch('vyfocus.exporter.cli.time.monotonic', return_value=1000))
+        exporter = cli.Exporter(self.options, self.answers())
+
+        def slow(seconds, now):
+            clock.return_value += seconds
+            self.asked.clear()
+            self.assertEqual(exporter.round(now), [])
+            self.assertIn('nft -j -t list table ip vyos_filter', self.asked)
+            return any(numbers.OP_MODE in c or 'systemctl' in c for c in self.asked)
+        self.assertTrue(slow(0, NOW - 700))
+        whole = exporter.found[0]
+        self.assertFalse(slow(10, NOW - 690))  # a change must not cause one at once, there could be many
+        self.assertEqual(exporter.found[0], whole)
+        self.assertTrue(slow(60, NOW - 630))   # there have been events of the kind connection in the first round
+        self.assertFalse(slow(60, NOW - 625))
+        self.assertTrue(slow(240, NOW - 620))
+
+    def test_nothing_there(self):
+        """What isn't in use is only looked for in the slow round"""
+        found = {'units': [], 'neighbors': [], 'uptime': 1, 'version': '1'}
+        asked = []
+        after, failed = numbers.collect(lambda *c: asked.append(c), (found, ['dns']))
+        self.assertEqual((asked, after, failed), ([('cat', '/proc/uptime')], {'units': [], 'neighbors': [], 'version': '1'}, ['dns']))
+
+    def test_pause(self):
+        """What doesn't answer is left alone for a minute, the other one is not affected"""
+        clock = self.enterContext(mock.patch('vyfocus.exporter.cli.time.monotonic', return_value=1000))
+        exporter = cli.Exporter(self.options, self.answers())
+        self.loki.answers = {'/loki/api/v1/push': 503}
+        self.assertEqual(len(exporter.round(NOW - 100)), 1)
+        self.loki.answers, before = {}, len(self.vyfocus.got)
+        clock.return_value += 10
+        self.assertEqual((exporter.round(NOW - 90), self.loki.got), ([], []))
+        self.assertGreater(len(self.vyfocus.got), before)
+        clock.return_value += 60
+        self.assertEqual(exporter.round(NOW - 30), [])
+        self.assertGreater(len(self.events(self.loki)), 100)
+
+    def test_stays(self):
+        file = os.path.join(self.folder, 'settings')
+        for wanted, change, rounds in (([True, True, False], None, 2), ([True] * 9, 3, 3)):
+            with open(file, 'w', encoding='utf-8') as f:
+                f.write('x')
+            done = []
+
+            def one_round(_, now=None):
+                done.append(now)
+                if len(done) == change:
+                    with open(file, 'a', encoding='utf-8') as f:
+                        f.write('y')
+                return []
+            with self.subTest(rounds), mock.patch.object(cli.Exporter, 'round', one_round), mock.patch('time.sleep'):
+                cli.stay({**self.options, 'interval': 1}, [file], iter(wanted).__next__)
+                self.assertEqual(len(done), rounds)
+
+    def test_only_one(self):
+        path = os.path.join(self.folder, 'lock')
+        with alone.lock(path):
+            os.utime(path, (0, 0))
+            self.assertFalse(alone.wanted(path))
+            self.assertIsNone(alone.lock(path))
+            self.assertTrue(alone.wanted(path))
+        alone.lock(path).close()
+
+    def test_without_process(self):
+        self.assertIn('def run(', numbers.run('cat', numbers.__file__))
+        self.assertIsNone(numbers.run('cat', '/nowhere'))
+        self.assertIsNone(numbers.run('kea', '4', 'config-get'))
+
     def test_settings(self):
         path = os.path.join(self.folder, 'x.toml')
         self.assertEqual(cli.settings(path)['state'], cli.STATE)
-        for text in ('x', 'nam = "a"', 'name = 1', 'vyfocus = "a"', '[loki]', '[loki]\nurl = "ftp://x"', '[vyfocus]\nurl = "http://x"\nuser = "a"'):
+        for text in ('x', 'nam = "a"', 'name = 1', 'vyfocus = "a"', 'interval = 0', 'interval = 600', '[loki]', '[loki]\nurl = "ftp://x"', '[vyfocus]\nurl = "http://x"\nuser = "a"'):
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(text)
             with self.subTest(text), self.assertRaises(ConfigError):
