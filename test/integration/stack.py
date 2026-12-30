@@ -64,7 +64,10 @@ class Stack:
         try:
             self.run('prometheus', PROMETHEUS,
                      options=('--volume', f'{self.folder}/prometheus.yml:/etc/prometheus/prometheus.yml:ro'))
-            self.run('loki', LOKI)
+            # Usually Loki looks for events older than 3 hours only on its disk, where a new one arrives after half an hour or
+            # more, and remembers for a while that there was nothing. The tests can't wait for that
+            self.run('loki', LOKI, '-config.file=/etc/loki/local-config.yaml', '-querier.query-ingesters-within=0',
+                     '-querier.cache-results=false')
             self.ready()
         except BaseException:
             self.__exit__()

@@ -135,7 +135,7 @@ router ── exporter ──┤
                      └─ events ───────────────────> Loki ───────┴─> Grafana
 ```
 
-vyfocus needs neither Prometheus nor Loki. It keeps the newest numbers and the events of 7 days itself. If vyfocus or Loki can't be reached, the exporter sends the events later, for up to 7 days and as far back as the journal of the router goes.
+vyfocus needs neither Prometheus nor Loki. It keeps the newest numbers and the events of 7 days itself. If vyfocus or Loki can't be reached, the exporter sends the events later, for up to 7 days and as far back as the journal of the router goes. Loki itself can take half an hour or more until it shows events that are older than 3 hours.
 
 **Set it up** on the router. Put the file at `/config/vyfocus/vyfocus-exporter.pyz` and make it executable, and write `/config/vyfocus/exporter.toml`:
 

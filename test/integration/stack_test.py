@@ -65,6 +65,7 @@ class WithStack(unittest.TestCase):
         now = int(time.time())
         answer = router(build(HOME), now, hours=3)
         self.assertEqual(self.once('two', answer, now - 7200), [])
+        self.arrive('two', self.sent(answer, now - 7200 - 86400, now - 7200 - cli.LATE))
         self.stack.stop('loki')
         try:
             problem, = self.once('two', answer, now - 3600)
