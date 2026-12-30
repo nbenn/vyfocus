@@ -144,6 +144,7 @@ def attempt(probe):
         if protocol == 'udp':
             s.send(b'hello?')
             s.recv(100)
+        s.getpeername()  # an error if there is no connection: once in a while, connect() doesn't tell that it was rejected
         return 'accept'
     except TimeoutError:
         return 'drop'
