@@ -99,9 +99,9 @@ class WithStack(unittest.TestCase):
         now = wait(complete, 'all live numbers')
         self.assertEqual(now['cores'], os.cpu_count())
         self.assertTrue(0 <= now['cpu'] <= 100 and 0 < now['memory_used'] < now['memory_total'] and now['uptime'] > 0, now)
-        traffic = found.traffic('1h', time.time())
-        self.assertEqual(len(traffic['times']), 61)
-        self.assertTrue(traffic['interfaces'])
+        # The graph has a point for each full minute
+        wait(lambda: found.traffic('1h', time.time())['interfaces'], 'the first point of the graph')
+        self.assertEqual(len(found.traffic('1h', time.time())['times']), 61)
         self.assertIsNone(Prometheus(PROMETHEUS_URL, 'node="other"').now()['cores'])
 
     def test_prometheus_is_down(self):
