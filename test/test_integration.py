@@ -28,7 +28,8 @@ class Lab(unittest.TestCase):
         tree = lab.tree('home')
         run, now = router(build(tree)), int(time.time())
         status = numbers(run)
-        results = {'refused': [], 'cost': {'cpu': 1.2}, 'asked': [], 'loki': [], 'prometheus': {}, 'stats': {}, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
+        results = {'refused': [], 'cost': {'percent': 0.5, 'running': '1'}, 'asked': [],
+                   'live': {'times': [0, 10, 12, 14, 16, 18.1], 'interfaces': {'eth0': {'rx': [0, 5]}}, 'cpu': 1}, 'loki': [], 'prometheus': {}, 'stats': {}, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
         results['probes'][0]['got'] = 'x'
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             routers = Routers(folder)
@@ -43,7 +44,9 @@ class Lab(unittest.TestCase):
         self.assertIn('Loki has the event', found)
         self.assertNotIn('arrives as it was entered', found)
         self.assertNotIn('numbers, rules', found)
-        self.assertNotIn('of CPU time', found)
+        self.assertNotIn('of a core', found)
+        self.assertNotIn('while somebody looks', found)
+        self.assertNotIn('with traffic and processor', found)
 
 
 if __name__ == '__main__':
