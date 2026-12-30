@@ -11,7 +11,7 @@ EVERY = 2       # seconds between two samples while somebody looks
 WATCHED = 10    # seconds since the page has asked
 KEEP = 180      # seconds
 RECENT = 10     # seconds that count for "right now"
-MOST = 8        # rules
+MOST = 40       # rules. The page shows fewer, without those that VyOS has added itself
 
 
 class Live:

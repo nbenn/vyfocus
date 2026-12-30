@@ -251,7 +251,7 @@ def judge(name, results, store, now):
     live = results['live'] or {'times': [], 'interfaces': {}, 'cpu': None}
     gaps = [round(b - a, 1) for a, b in zip(live['times'], live['times'][1:])]
     out.expect(sum(1.5 < g < 4 for g in gaps) >= 4, f'while somebody looks, the exporter sends every 2 seconds: {gaps}')
-    out.expect(live['cpu'] is not None and any(live['interfaces'].get('eth0', {}).get('rx', [])), f"with traffic and processor ({live['cpu']} %)")
+    out.expect(live['cpu'] is not None and any(live['interfaces'].get(MANAGEMENT, {}).get('rx', [])), f"with traffic and processor ({live['cpu']} %)")
     cost = results['cost']
     out.expect(cost.get('running', '0') != '0', 'the exporter stays running')
     out.expect(cost.get('percent', 99) < MOST_CPU, f"the exporter takes {cost.get('percent')} % of a core, CPU seconds: {cost}")

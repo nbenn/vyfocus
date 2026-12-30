@@ -29,7 +29,7 @@ class Lab(unittest.TestCase):
         run, now = router(build(tree)), int(time.time())
         status = numbers(run)
         results = {'refused': [], 'cost': {'percent': 0.5, 'running': '1'}, 'asked': [],
-                   'live': {'times': [0, 10, 12, 14, 16, 18.1], 'interfaces': {'eth0': {'rx': [0, 5]}}, 'cpu': 1}, 'loki': [], 'prometheus': {}, 'stats': {}, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
+                   'live': {'times': [0, 10, 12, 14, 16, 18.1], 'interfaces': {'eth4': {'rx': [0, 5]}}, 'cpu': 1}, 'loki': [], 'prometheus': {}, 'stats': {}, 'probes': [{**p, 'got': p['expected']} for p in lab.probes('home')]}
         results['probes'][0]['got'] = 'x'
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             routers = Routers(folder)

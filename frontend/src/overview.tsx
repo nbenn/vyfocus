@@ -40,7 +40,7 @@ export function OverviewPage({ model, stats, router, error, changed }: { model: 
       <ServiceProblems router={router} />
       <Problems router={router} />
       {(stats || able) && <TrafficCard model={model} stats={stats} live={live ?? null} able={able} router={router} />}
-      {able && live && live.rules.length > 0 && <BusyRules live={live} />}
+      {able && live && <BusyRules model={model} live={live} />}
       <div className="grid gap-6 xl:grid-cols-2">
         <Attention model={model} changed={changed} />
         {bgp.length > 0 && stats && Object.keys(stats.bgp_up).length > 0 ? (
@@ -110,12 +110,15 @@ function Tile(props: { icon: ReactNode; label: string; value: ReactNode; text?: 
 }
 
 /** What the firewall is busy with at the moment */
-function BusyRules({ live }: { live: Live }) {
-  const most = live.rules[0].packets
+function BusyRules({ model, live }: { model: Model; live: Live }) {
+  // VyOS adds chains of its own, which count every packet
+  const rules = live.rules.filter((r) => model.access[r.family]?.rulesets[r.ruleset]).slice(0, 8)
+  if (!rules.length) return null
+  const most = rules[0].packets
   const rate = (n: number) => n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString()
   return (
     <Section title="Busiest rules right now" icon={<ShieldCheck />} text="Packets per second in the last 10 seconds" action={<a href="#rules" className="text-sm text-primary hover:underline">All rules</a>}>
-      <ul className="space-y-2 text-sm">{live.rules.map((r) => (
+      <ul className="space-y-2 text-sm">{rules.map((r) => (
         <li key={`${r.family} ${r.ruleset} ${r.rule}`} className="grid grid-cols-[minmax(0,1fr)_4rem_5rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_4rem_minmax(0,12rem)_5rem]">
           <span className="min-w-0 break-words"><Mono>{r.ruleset}</Mono> {r.rule === "default" ? "otherwise" : `rule ${r.rule}`}{r.family === "ipv6" && " (IPv6)"}</span>
           <span className="text-muted-foreground">{r.action}</span>
