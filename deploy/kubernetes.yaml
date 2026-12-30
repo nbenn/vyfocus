@@ -38,7 +38,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: vyfocus
-          image: ghcr.io/nbenn/vyfocus:latest
+          image: ghcr.io/olmplane/vyfocus:latest
           ports:
             - containerPort: 8080
           env:

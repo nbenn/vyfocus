@@ -30,7 +30,7 @@ Secrets (passwords, keys, tokens) are removed as the first step, before anything
 
 ## Report as a file
 
-Download `vyfocus.pyz` from the [releases](https://github.com/nbenn/vyfocus/releases). It needs Python 3.11 or newer and nothing else.
+Download `vyfocus.pyz` from the [releases](https://github.com/olmplane/vyfocus/releases). It needs Python 3.11 or newer and nothing else.
 
 ```bash
 python3 vyfocus.pyz report config.boot -o report.html
@@ -70,7 +70,7 @@ accept: 192.0.2.80 (scanner), things -> 192.0.2.10 (nas), lan, tcp 445
 One container, no database. [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is an example for k3s; with Docker:
 
 ```bash
-docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me ghcr.io/nbenn/vyfocus
+docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me ghcr.io/olmplane/vyfocus
 ```
 
 | Variable | |
@@ -122,7 +122,7 @@ set service monitoring prometheus frr-exporter listen-address 192.0.2.1
 
 ## The exporter
 
-`vyfocus-exporter.pyz` runs on the router. It is one file from the [releases](https://github.com/nbenn/vyfocus/releases), and only reads. Every 10 seconds it sends
+`vyfocus-exporter.pyz` runs on the router. It is one file from the [releases](https://github.com/olmplane/vyfocus/releases), and only reads. Every 10 seconds it sends
 
 - the **config** without its secrets, after each commit, and again if vyfocus missed it,
 - **numbers**: rule counters, leases, VPNs, services, processor, memory, disk and more,
@@ -205,7 +205,7 @@ This follows the source code of VyOS, and for the events the usual messages of O
 
 vyfocus is also an MCP server, so that an LLM can answer questions such as "can the TV reach the NAS?" or "what did the last change do?". It gets tools to look up who may reach what, check a single connection, search and read the config, compare versions, see the router's last status, events and service health, and look up a device. All of them only read, and secrets are already removed. Everything else in the config, such as addresses and names, does go to the LLM you connect.
 
-With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/nbenn/vyfocus"`):
+With config files on your computer, for example in Claude Code (needs `pip install "vyfocus[web] @ git+https://github.com/olmplane/vyfocus"`):
 
 ```bash
 claude mcp add vyfocus -- vyfocus mcp /path/to/gateway.boot

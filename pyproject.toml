@@ -22,7 +22,7 @@ vyfocus = "vyfocus.cli:main"
 vyfocus-exporter = "vyfocus.exporter.__main__:main"
 
 [project.urls]
-Source = "https://github.com/nbenn/vyfocus"
+Source = "https://github.com/olmplane/vyfocus"
 
 [tool.setuptools]
 packages = ["vyfocus", "vyfocus.exporter"]
