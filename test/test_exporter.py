@@ -180,6 +180,21 @@ class Exporter(unittest.TestCase):
         self.assertEqual(exporter.round(NOW - 30), [])
         self.assertGreater(len(self.events(self.loki)), 100)
 
+    def test_pause_ends_within_a_round(self):
+        """The config goes first, then the numbers"""
+        clock = self.enterContext(mock.patch('vyfocus.exporter.cli.time.monotonic', return_value=1000))
+        answer = self.answers()
+
+        def slow(*command):
+            clock.return_value += command[0] == 'nft'
+            return answer(*command)
+        exporter = cli.Exporter(self.options, slow)
+        exporter.paused = {self.options['vyfocus']['url']: 1001}
+        exporter.round(NOW)
+        self.assertEqual(self.vyfocus.got, [])
+        exporter.round(NOW)
+        self.assertEqual([m for m, *_ in self.vyfocus.got][:2], ['POST', 'PUT'])
+
     def test_stays(self):
         file = os.path.join(self.folder, 'settings')
         for wanted, change, rounds in (([True, True, False], None, 2), ([True] * 9, 3, 3)):

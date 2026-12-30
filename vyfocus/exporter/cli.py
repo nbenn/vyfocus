@@ -173,10 +173,11 @@ class Exporter:
         self.changed = False    # an event since then
         self.paused = {}        # {address or action: until when}
         self.problems = []
+        self.start = 0          # of this round
 
     def round(self, now=None):
         """-> what went wrong"""
-        now, self.problems = int(now or time.time()), []
+        now, self.problems, self.start = int(now or time.time()), [], time.monotonic()
         name, vyfocus = self.options['name'], self.options.get('vyfocus')
         if vyfocus:
             # The newest line of the commit log. Without one, the config goes out every hour
@@ -201,9 +202,10 @@ class Exporter:
         return self.problems
 
     def _attempt(self, target, action, *args):
-        """Not if the target, or this action, has failed a moment ago"""
-        url, what, now = target and target['url'], action.__name__, time.monotonic()
-        if any(self.paused.get(x, 0) > now for x in (url, what)):
+        """Not if the target, or this action, has failed a moment ago. A pause ends between two rounds, never within one:
+        otherwise the numbers could arrive before the config that they belong to"""
+        url, what = target and target['url'], action.__name__
+        if any(self.paused.get(x, 0) > self.start for x in (url, what)):
             return False
         try:
             action(*args)
