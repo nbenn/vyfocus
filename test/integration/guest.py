@@ -227,7 +227,8 @@ def cost(cli):
         def quick():
             exporter.changed = False
             print(exporter.round())
-        out = {'slow': used(slow, 3), 'quick': used(quick, 10)}
+        out = {'slow': used(slow, 3), 'quick': used(quick, 10),
+               'live': used(lambda: cli.numbers.collect(cli.numbers.run, exporter.found, cli.numbers.LIVE), 10)}
     out['start'] = used(lambda: sh('/config/vyfocus/vyfocus-exporter.pyz', check=False), 5)
     out['running'] = sh('pgrep', '-fc', 'vyfocus-exporter.pyz$', check=False).strip()
     # Of one core, with a round every 10 seconds and a slow one every 5 minutes

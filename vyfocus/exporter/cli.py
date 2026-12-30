@@ -101,7 +101,8 @@ def send(target, method, path, data, kind):
         headers['X-Scope-OrgID'] = target['tenant']
     url = target['url'].rstrip('/') + path
     try:
-        urllib.request.urlopen(urllib.request.Request(url, data.encode(), headers, method=method), timeout=10).close()
+        with urllib.request.urlopen(urllib.request.Request(url, data.encode(), headers, method=method), timeout=10) as answer:
+            return answer.headers
     except urllib.error.HTTPError as e:
         with e:
             text = e.read(200).decode(errors='replace').strip()
@@ -171,6 +172,7 @@ class Exporter:
         self.found = None       # the last numbers
         self.full = 0           # when all of them were read
         self.changed = False    # an event since then
+        self.often = None       # seconds between two rounds, while somebody looks at vyfocus
         self.paused = {}        # {address or action: until when}
         self.problems = []
         self.start = 0          # of this round
@@ -194,11 +196,20 @@ class Exporter:
         if os.path.isdir(self.options['textfile']):
             self._attempt(None, write_file, os.path.join(self.options['textfile'], 'vyos.prom'),
                           metrics.write(*self.found, own, personal=False))
+        self.often = None
         if vyfocus:
             self._attempt(vyfocus, self._send_numbers, vyfocus, metrics.write(*self.found, own))
         spans = functools.cache(lambda since, until: journal.collect(self.run, since, until))
         for target in self.targets:
             self._attempt(target, self._send_events, target, spans, now - LATE)
+        return self.problems
+
+    def live(self):
+        """A round with only the numbers that change all the time, for vyfocus -> what went wrong"""
+        self.problems, self.start = [], time.monotonic()
+        self.found = numbers.collect(self.run, self.found, numbers.LIVE)
+        self.often = None
+        self._attempt(self.options['vyfocus'], self._send_numbers, self.options['vyfocus'], metrics.write(*self.found))
         return self.problems
 
     def _attempt(self, target, action, *args):
@@ -222,7 +233,8 @@ class Exporter:
     def _send_numbers(self, target, text):
         path = f"/metrics/job/vyos/instance/{urllib.parse.quote(self.options['name'])}"
         try:
-            send(target, 'PUT', path, text, 'text/plain; version=0.0.4')
+            wanted = send(target, 'PUT', path, text, 'text/plain; version=0.0.4').get(metrics.INTERVAL, '')
+            self.often = max(1, int(wanted)) if wanted.isdecimal() else None
         except SendError as e:
             if e.status == 404:  # vyfocus doesn't know this router (any more)
                 self.state.set(config='')
@@ -267,10 +279,14 @@ def stay(options, files, still_wanted=alone.wanted):
     exporter, before = Exporter(options), marks()
     try:
         while marks() == before and still_wanted():
-            start = time.monotonic()
+            end = time.monotonic() + options['interval']
             for problem in exporter.round():
                 _tell(problem)
-            time.sleep(max(1, options['interval'] - (time.monotonic() - start)))
+            while exporter.often and time.monotonic() + exporter.often < end:
+                time.sleep(exporter.often)
+                for problem in exporter.live():
+                    _tell(problem)
+            time.sleep(max(1, min(end - time.monotonic(), exporter.often or 60)))
     finally:
         exporter.state.save()
 

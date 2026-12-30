@@ -21,9 +21,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from . import assistant, login, receive
+from . import assistant, live, login, receive
 from .compare import compare
 from .config import ConfigError, load
+from .exporter.metrics import INTERVAL
 from .model import build
 from .report import page
 from .stats import RANGES, Prometheus, StatsError
@@ -48,7 +49,7 @@ def allowed(request, token):
 
 
 def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
-    routers = Routers(data)
+    routers, recent = Routers(data), live.Live()
     mcp = assistant.web(assistant.Stored(routers)) if mcp_token else None
     app = FastAPI(title='vyfocus', docs_url=None, redoc_url=None, openapi_url=None,
                   lifespan=mcp and (lambda _: mcp.router.lifespan_context(mcp)))
@@ -132,6 +133,12 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
         """The last one the router has sent, or null"""
         return store(router).status()
 
+    @app.get('/api/routers/{router}/live')
+    def show_live(router: str):
+        """Traffic, processor and rules of the last minutes, or null. While somebody asks, the exporter sends more often"""
+        store(router)
+        return recent.show(router)
+
     @app.get('/api/routers/{router}/events')
     def show_events(router: str, days: int = 1):
         """What has happened in the last days, or null"""
@@ -177,9 +184,11 @@ def create_app(data, token='', prometheus=None, mcp_token='', provider=None):
         text = await upload(request)
 
         def store_it():
-            store(router).set_status(receive.numbers(text))
-        await handle(store_it)
-        return Response(status_code=202)
+            found = receive.numbers(text)
+            store(router).set_status(found)
+            return recent.add(router, found)
+        often = await handle(store_it)
+        return Response(status_code=202, headers={INTERVAL: str(often)} if often else None)
 
     @app.post(LOKI)
     async def add_events(request: Request):

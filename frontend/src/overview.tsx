@@ -3,7 +3,7 @@ import { Activity, AlertTriangle, ArrowDown, ArrowUp, Cpu, KeyRound, MemoryStick
 import { type ReactNode, useEffect, useState } from "react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
 import { zoneTitle } from "./access"
-import { bits, bytes, type Cell, duration, type Family, get, type Model, type Stats, type Traffic, zoned } from "./data"
+import { bits, bytes, type Cell, duration, type Family, get, type Live, type Model, type Stats, type Traffic, useFetched, zoned } from "./data"
 import { cn } from "./lib/utils"
 import { BgpState } from "./pages"
 import { EventLine, useEvents } from "./events"
@@ -16,6 +16,9 @@ export function OverviewPage({ model, stats, router, error, changed }: { model: 
   const share = (a: number | null, b: number | null) => (a != null && b ? (100 * a) / b : null)
   const memory = stats && share(stats.memory_used, stats.memory_total)
   const bgp = model.routing.bgp?.neighbors ?? []
+  // While this asks, the router sends every 2 seconds. An older exporter doesn't have these numbers
+  const able = !!useStatus()?.interfaces?.length
+  const { data: live } = useFetched<Live | null>(able ? `/api/routers/${router}/live` : "", 2)
   return (
     <div className="space-y-6">
       {error && <p className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">No live numbers: {error}</p>}
@@ -33,10 +36,11 @@ export function OverviewPage({ model, stats, router, error, changed }: { model: 
           <Tile icon={<KeyRound />} label="WireGuard peers" value={model.wireguard.reduce((n, w) => n + w.peers.length, 0)} href="#vpn" />
         </>}
       </div>
-      <StatusLine />
+      <StatusLine live={able ? live : null} />
       <ServiceProblems router={router} />
       <Problems router={router} />
-      {stats && <TrafficCard model={model} stats={stats} router={router} />}
+      {(stats || able) && <TrafficCard model={model} stats={stats} live={live ?? null} able={able} router={router} />}
+      {able && live && live.rules.length > 0 && <BusyRules live={live} />}
       <div className="grid gap-6 xl:grid-cols-2">
         <Attention model={model} changed={changed} />
         {bgp.length > 0 && stats && Object.keys(stats.bgp_up).length > 0 ? (
@@ -67,7 +71,7 @@ function Problems({ router }: { router: string }) {
 }
 
 /** Short facts from the router's own report */
-function StatusLine() {
+function StatusLine({ live }: { live?: Live | null }) {
   const s = useStatus()
   if (!s) return null
   const quiet = s.rules?.filter((r) => r.rule !== "default" && !r.packets).length
@@ -76,6 +80,8 @@ function StatusLine() {
   const down = s.ipsec?.filter((c) => !c.up || c.tunnels.some((t) => !t.up)).length
   const facts: [string, ReactNode, string?][] = [
     ["VyOS", s.version], ["Running for", s.uptime != null && duration(s.uptime)],
+    ["Processor", live?.cpu != null && `${live.cpu < 10 ? live.cpu.toFixed(1) : Math.round(live.cpu)} %`],
+    ["Memory", live?.memory && `${Math.round(100 * (1 - live.memory.available / live.memory.total))} % of ${bytes(live.memory.total)}`],
     ["Disk", used != null && <>{Math.round(used)} % of {bytes(s.disk!.size)}{used > 90 && <AlertTriangle className="ml-1 inline size-4 text-critical" aria-label="nearly full" />}</>],
     ["Devices with a lease", s.leases?.length, "#dhcp"],
     ["WireGuard peers active", s.wireguard?.length ? `${wireguard} of ${s.wireguard.length}` : null, "#vpn"],
@@ -103,17 +109,37 @@ function Tile(props: { icon: ReactNode; label: string; value: ReactNode; text?: 
   )
 }
 
+/** What the firewall is busy with at the moment */
+function BusyRules({ live }: { live: Live }) {
+  const most = live.rules[0].packets
+  const rate = (n: number) => n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString()
+  return (
+    <Section title="Busiest rules right now" icon={<ShieldCheck />} text="Packets per second in the last 10 seconds" action={<a href="#rules" className="text-sm text-primary hover:underline">All rules</a>}>
+      <ul className="space-y-2 text-sm">{live.rules.map((r) => (
+        <li key={`${r.family} ${r.ruleset} ${r.rule}`} className="grid grid-cols-[minmax(0,1fr)_4rem_5rem] items-center gap-3 sm:grid-cols-[minmax(0,1fr)_4rem_minmax(0,12rem)_5rem]">
+          <span className="min-w-0 break-words"><Mono>{r.ruleset}</Mono> {r.rule === "default" ? "otherwise" : `rule ${r.rule}`}{r.family === "ipv6" && " (IPv6)"}</span>
+          <span className="text-muted-foreground">{r.action}</span>
+          <span className="hidden h-1.5 overflow-hidden rounded-full bg-muted sm:block"><span className="block h-full rounded-full bg-primary" style={{ width: `${Math.max(1, (100 * r.packets) / most)}%` }} /></span>
+          <span className="text-right tabular-nums">{rate(r.packets)}</span>
+        </li>))}</ul>
+    </Section>
+  )
+}
+
 const SPANS: [string, string][] = [["1h", "1 h"], ["6h", "6 h"], ["24h", "24 h"], ["7d", "7 d"]]
 
-function TrafficCard({ model, stats, router }: { model: Model; stats: Stats; router: string }) {
-  const known = model.networks.filter((n) => n.interface in stats.rx && !n.disabled && n.type !== "loopback")
+/** The last minutes from the exporter, longer spans from Prometheus */
+function TrafficCard({ model, stats, live, able, router }: { model: Model; stats: Stats | null; live: Live | null; able: boolean; router: string }) {
+  const known = model.networks.filter((n) => (able || n.interface in stats!.rx) && !n.disabled && n.type !== "loopback")
   const outside = model.zones.find((z) => z.internet)?.interfaces[0]
   const [name, setName] = useState(known.find((n) => n.interface === outside)?.interface ?? known[0]?.interface ?? "")
-  const [span, setSpan] = useState("1h")
+  const [chosen, setSpan] = useState("")
+  const span = chosen || (able ? "live" : "1h"), now = span === "live"
   const [data, setData] = useState<Traffic | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   useEffect(() => {
+    if (now) return
     let current = true
     const load = () => {
       setLoading(true)
@@ -122,29 +148,31 @@ function TrafficCard({ model, stats, router }: { model: Model; stats: Stats; rou
     load()
     const timer = setInterval(load, 60_000)
     return () => { current = false; clearInterval(timer) }
-  }, [router, span])
-  const series = data?.interfaces[name]
-  const points = data?.times.map((t, i) => ({ t, rx: series?.rx?.[i] ?? null, tx: series?.tx?.[i] ?? null })) ?? []
+  }, [router, span, now])
+  const shown = now ? live : data
+  const series = shown?.interfaces[name]
+  const points = shown?.times.map((t, i) => ({ t, rx: series?.rx?.[i] ?? null, tx: series?.tx?.[i] ?? null })) ?? []
   const long = span === "7d"
-  const time = (t: number) => new Date(t * 1000).toLocaleString(undefined, long ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })
+  const last = (key: "rx" | "tx") => bits(now ? series?.[key]?.at(-1) : stats?.[key][name])
+  const time = (t: number) => new Date(t * 1000).toLocaleString(undefined, now ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : long ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" })
   return (
-    <Section title="Traffic" icon={<Activity />} action={
+    <Section title={stats ? "Traffic" : "Live traffic"} icon={<Activity />} action={
       <div className="flex flex-wrap justify-end gap-2">
-        <Choice label="Time span" value={span} options={SPANS} onChange={setSpan} />
+        {stats && <Choice label="Time span" value={span} options={able ? [["live", "Live"], ...SPANS] : SPANS} onChange={setSpan} />}
         <select aria-label="Interface" value={name} onChange={(e) => setName(e.target.value)} className="h-9 max-w-56 rounded-lg border bg-card px-2 text-sm">
           {known.map((n) => <option key={n.interface} value={n.interface}>{n.interface}{(n.description || n.zone) && ` · ${n.description || n.zone}`}</option>)}
         </select>
       </div>}>
-      <div className="mb-3 flex gap-6 text-sm">
-        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-1" /><ArrowDown className="size-4 text-muted-foreground" />received <b className="tabular-nums">{bits(stats.rx[name])}</b></span>
-        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-2" /><ArrowUp className="size-4 text-muted-foreground" />sent <b className="tabular-nums">{bits(stats.tx[name])}</b></span>
+      <div className="mb-3 flex flex-wrap gap-x-6 gap-y-1 text-sm whitespace-nowrap">
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-1" /><ArrowDown className="size-4 text-muted-foreground" />received <b className="tabular-nums">{last("rx")}</b></span>
+        <span className="flex items-center gap-1.5"><span className="h-0.5 w-4 rounded bg-series-2" /><ArrowUp className="size-4 text-muted-foreground" />sent <b className="tabular-nums">{last("tx")}</b></span>
       </div>
-      {error ? <Nothing>{error}</Nothing> : data && !series ? <Nothing>No data for this interface.</Nothing> : (
-        <div className={cn("h-64 transition-opacity", loading && "opacity-60")}>
+      {now && !live ? <Nothing>Waiting for the router. It sends its first numbers within a few seconds.</Nothing> : error && !now ? <Nothing>{error}</Nothing> : shown && !series ? <Nothing>No data for this interface.</Nothing> : (
+        <div className={cn("h-64 transition-opacity", loading && !now && "opacity-60")}>
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={points} margin={{ top: 4, right: 8, left: 8, bottom: 0 }}>
               <CartesianGrid vertical={false} stroke="var(--border)" />
-              <XAxis dataKey="t" tickFormatter={time} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} axisLine={false} tickLine={false} minTickGap={50} />
+              <XAxis dataKey="t" type="number" domain={["dataMin", "dataMax"]} scale="time" tickFormatter={time} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} axisLine={false} tickLine={false} minTickGap={50} />
               <YAxis tickFormatter={bits} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} axisLine={false} tickLine={false} width={80} domain={[0, "auto"]} />
               <Tooltip cursor={{ stroke: "var(--muted-foreground)", strokeWidth: 1 }} content={({ active, payload, label }) => !active || !payload?.length ? null : (
                 <div className="rounded-lg border bg-card p-2.5 text-xs shadow-md">

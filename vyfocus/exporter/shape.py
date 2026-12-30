@@ -7,6 +7,8 @@ NUMBER, TEXT, FLAG = 'number', 'text', 'flag'
 SHAPE = {
     'version': TEXT, 'uptime': NUMBER, 'disk': {'size': NUMBER, 'used': NUMBER},
     'memory': {'total': NUMBER, 'available': NUMBER}, 'load': NUMBER, 'cores': NUMBER,
+    'processor': {'busy': NUMBER, 'idle': NUMBER},  # seconds since the start, of all cores
+    'interfaces': [{'name': TEXT, 'received': NUMBER, 'sent': NUMBER}],
     # Counters start at 0 whenever VyOS loads the firewall, so after every change of it
     'rules': [{'family': TEXT, 'ruleset': TEXT, 'rule': TEXT, 'action': TEXT, 'packets': NUMBER, 'bytes': NUMBER}],
     'leases': [{'address': TEXT, 'name': TEXT, 'mac': TEXT, 'pool': TEXT, 'end': NUMBER}],

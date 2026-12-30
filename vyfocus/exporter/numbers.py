@@ -67,10 +67,10 @@ def _kea(family, command):
 WITHOUT_PROCESS = {'cat': _cat, 'kea': _kea}
 
 
-def collect(run=run, before=None):
+def collect(run=run, before=None, quick=None):
     """-> (what could be read, names of the parts that gave an answer this program doesn't understand)
 
-    before: such an answer. Then only the quick parts are read again, and of these the ones that had something"""
+    before: such an answer. Then only the parts in `quick` are read again (QUICK if left out), and of these the ones that had something"""
     out, failed = ({}, []) if before is None else (dict(before[0]), list(before[1]))
 
     def show(script, *args):
@@ -79,7 +79,7 @@ def collect(run=run, before=None):
     def active(unit, *others):
         return any(u['unit'].startswith(unit) and u['state'] in ('active', *others) for u in out.get('units', []))
     for name, part in PARTS.items():
-        if before is not None and (name not in QUICK or before[0].get(name) in (None, [])):
+        if before is not None and (name not in (quick or QUICK) or before[0].get(name) in (None, [])):
             continue
         out.pop(name, None)
         try:
@@ -126,6 +126,20 @@ def load(run, show, active):
 
 def cores(run, show, active):
     return len(re.findall(r'^cpu\d', run('cat', '/proc/stat') or '', re.M)) or None
+
+
+def processor(run, show, active):
+    found = re.match(r'cpu +(.+)', run('cat', '/proc/stat') or '')
+    if not found:
+        return None
+    user, nice, system, idle, waiting, *more = (int(x) / 100 for x in found[1].split())
+    return {'busy': round(user + nice + system + sum(more[:3]), 2), 'idle': round(idle + waiting, 2)}
+
+
+def interfaces(run, show, active):
+    lines = (line.split(':') for line in (run('cat', '/proc/net/dev') or '').splitlines()[2:])
+    found = [(name.strip(), numbers.split()) for name, numbers in lines]
+    return [{'name': name, 'received': int(n[0]), 'sent': int(n[8])} for name, n in found if name != 'lo'] or None
 
 
 def rules(run, show, active):
@@ -359,7 +373,8 @@ def update(run, show, active):
 
 
 # `units` first, others look at it
-PARTS = {f.__name__: f for f in (units, version, uptime, memory, load, cores, disk, rules, lists, leases, wireguard, ipsec,
+PARTS = {f.__name__: f for f in (units, version, uptime, memory, load, cores, processor, interfaces, disk, rules, lists, leases, wireguard, ipsec,
                                  openvpn, vrrp, dns, dynamic_dns, ranges, clock, certificates, backends, uplinks, containers,
                                  sessions, neighbors, suricata, unsaved, update)}
-QUICK = ('uptime', 'memory', 'load', 'rules', 'leases', 'wireguard', 'dns', 'clock', 'neighbors', 'unsaved', 'update')
+LIVE = ('uptime', 'memory', 'processor', 'interfaces', 'rules')  # while somebody looks
+QUICK = (*LIVE, 'load', 'leases', 'wireguard', 'dns', 'clock', 'neighbors', 'unsaved', 'update')

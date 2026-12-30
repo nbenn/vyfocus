@@ -5,7 +5,7 @@ import { bytes, type DataSection, duration, type Family, get } from "./data"
 import { Mono } from "./parts"
 
 export type Status = {
-  time: number; version?: string; uptime?: number; disk?: { size: number; used: number }
+  time: number; interfaces?: { name: string }[]; version?: string; uptime?: number; disk?: { size: number; used: number }
   rules?: { family: Family; ruleset: string; rule: string; packets: number; bytes: number }[]
   leases?: { address: string; name: string; mac: string; pool: string; end?: number }[]
   wireguard?: { interface: string; public_key: string; endpoint: string; handshake: number; received: number; sent: number }[]

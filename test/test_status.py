@@ -105,7 +105,14 @@ class Upload(unittest.TestCase):
             self.assertEqual(client.put(path + 'other', content=text, headers=auth).status_code, 404)
             for wrong in ('x{', 'x y z', 'vyos_uptime_seconds NaN\n'):
                 self.assertEqual(client.put(path + 'gateway', content=wrong, headers=auth).status_code, 400, wrong)
-            self.assertEqual(client.put(path + 'gateway', content=text + 'other 1\n', headers=auth).status_code, 202)
+            answer = client.put(path + 'gateway', content=text + 'other 1\n', headers=auth)
+            self.assertEqual((answer.status_code, answer.headers.get(metrics.INTERVAL)), (202, None))
+            self.assertIsNone(client.get('/api/routers/gateway/live').json())  # only one sample
+            later = metrics.write({**status, 'uptime': status['uptime'] + 2})
+            self.assertEqual(client.put(path + 'gateway', content=later, headers=auth).headers[metrics.INTERVAL], '2')
+            self.assertEqual(client.get('/api/routers/gateway/live').json()['interfaces']['eth0'], {'rx': [0], 'tx': [0]})
+            self.assertEqual(client.get('/api/routers/other/live').status_code, 404)
+            client.put(path + 'gateway', content=text, headers=auth)
             kept = client.get('/api/routers/gateway/status').json()
             self.assertGreater(kept.pop('time'), 1_700_000_000)
             self.assertEqual(kept, status)

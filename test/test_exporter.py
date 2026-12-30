@@ -25,6 +25,8 @@ class Target(http.server.BaseHTTPRequestHandler):
             self.server.got.append((self.command, self.path, dict(self.headers), text))
         self.send_response(status)
         self.send_header('Content-Length', '0')
+        if self.server.often:
+            self.send_header('X-Vyfocus-Interval', self.server.often)
         self.end_headers()
 
     do_POST = do_PUT = handle_any
@@ -45,7 +47,7 @@ class Exporter(unittest.TestCase):
 
     def serve(self):
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Target)
-        server.got, server.answers = [], {}
+        server.got, server.answers, server.often = [], {}, ''
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -194,6 +196,46 @@ class Exporter(unittest.TestCase):
         self.assertEqual(self.vyfocus.got, [])
         exporter.round(NOW)
         self.assertEqual([m for m, *_ in self.vyfocus.got][:2], ['POST', 'PUT'])
+
+    def test_live(self):
+        """While somebody looks: only a few numbers, only to vyfocus"""
+        exporter = cli.Exporter(self.options, self.answers())
+        exporter.round(NOW)
+        self.assertIsNone(exporter.often)
+        self.vyfocus.often = '2'
+        exporter.round(NOW)
+        self.assertEqual(exporter.often, 2)
+        self.asked.clear()
+        self.vyfocus.got.clear()
+        self.loki.got.clear()
+        self.assertEqual(exporter.live(), [])
+        self.assertEqual({c.split()[0] for c in self.asked}, {'cat', 'nft'})
+        self.assertEqual(([m for m, *_ in self.vyfocus.got], self.loki.got), (['PUT'], []))
+        self.assertIn('vyos_dhcp_lease_info', self.vyfocus.got[0][3])  # the others as they were
+        for answer in ('', 'x', '-1'):
+            self.vyfocus.often = answer
+            exporter.live()
+            self.assertIsNone(exporter.often)
+        self.vyfocus.often, self.vyfocus.answers = '2', {'/metrics/job/vyos/instance/gateway': 503}
+        self.assertEqual((len(exporter.live()), exporter.often), (1, None))
+
+    def test_live_rounds(self):
+        """Between two whole rounds, as many as fit"""
+        now, done, wanted = [0], [], iter([True, True, False])
+
+        def whole(exporter):
+            done.append(('whole', now[0]))
+            exporter.often = 2 if len(done) == 1 else None
+            return []
+
+        def live(exporter):
+            done.append(('live', now[0]))
+            return []
+        with mock.patch.object(cli.Exporter, 'round', whole), mock.patch.object(cli.Exporter, 'live', live), \
+                mock.patch('vyfocus.exporter.cli.time.monotonic', lambda: now[0]), \
+                mock.patch('vyfocus.exporter.cli.time.sleep', lambda s: now.__setitem__(0, now[0] + s)):
+            cli.stay({**self.options, 'interval': 10}, [], wanted.__next__)
+        self.assertEqual(done, [('whole', 0), ('live', 2), ('live', 4), ('live', 6), ('live', 8), ('whole', 10)])
 
     def test_stays(self):
         file = os.path.join(self.folder, 'settings')

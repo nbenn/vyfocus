@@ -178,8 +178,11 @@ def router(model, now=None, hours=2):
         'stat -c %Y': str(now - 7100),
         'motd.d/10-vyos-update': '---\nCurrent version: 2026.02\nUpdate available: \x1b[1;34m2026.03\x1b[0m\n---\n',
         'cat /usr/share/vyos/version.json': {'version': '2026.02', 'built_by': 'somebody'},
-        'cat /proc/stat': f'cpu 1 2 3\ncpu0 1 2 3\ncpu1 0 0 0\nbtime {now - 1983600}\n',
+        'cat /proc/stat': f'cpu  9000 0 3000 380000 1000 0 500 0 0 0\ncpu0 1 2 3\ncpu1 0 0 0\nbtime {now - 1983600}\n',
         'cat /config/archive/commits': f'|{now - 7000}|admin|cli|let the scanner in|\n|{now - 90000}|admin|cli|commit|\n',
+        'cat /proc/net/dev': 'Inter-|   Receive  |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes\n'
+                             + ''.join(f"{n['interface']:>6}: {(i + 1) * 9_000_000} 9 0 0 0 0 0 0 {(i + 1) * 4_000_000} 4 0 0 0 0 0 0\n"
+                                       for i, n in enumerate(model['networks'])),
         'cat /proc/meminfo': 'MemTotal:        4000000 kB\nMemFree:          200000 kB\nMemAvailable:    2600000 kB\n',
         'cat /proc/loadavg': '0.61 0.40 0.31 1/200 1234\n',
         'cat /proc/uptime': '1983600.12 7000000.00\n',

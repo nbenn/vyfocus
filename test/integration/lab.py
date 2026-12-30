@@ -119,7 +119,8 @@ LABS = {
 LIST = '203.0.113.66\n2001:db8:bad::/48\n# invented\n'
 EVERYWHERE = {'version': bool, 'uptime': lambda x: x > 0, 'units': lambda x: any(u['unit'] == 'ssh.service' for u in x),
               'rules': lambda x: any(r['packets'] for r in x), 'clock': lambda x: 'good' in x, 'memory': lambda x: 0 < x['available'] < x['total'],
-              'load': lambda x: x >= 0, 'cores': lambda x: x == 2, 'disk': lambda x: x['size'] > x['used'], 'unsaved': lambda x: x > 0}
+              'load': lambda x: x >= 0, 'cores': lambda x: x == 2, 'processor': lambda x: x['busy'] > 0 and x['idle'] > 0,
+              'interfaces': lambda x: all(i['received'] and i['sent'] for i in x if i['name'] in ('eth0', 'eth1')) and len(x) >= 5, 'disk': lambda x: x['size'] > x['used'], 'unsaved': lambda x: x > 0}
 
 
 def config(name):
@@ -247,6 +248,10 @@ def judge(name, results, store, now):
     missing = [k for k in SINGLE if live.get(k) is None] + [k for k in ('rx', 'tx', 'link') if 'eth0' not in live.get(k, {})]
     out.expect(not missing, f'vyfocus gets all live numbers from Prometheus{_list(missing)}')
     out.expect(live.get('bgp_up') == lab.get('bgp', {}), f"and the state of BGP: {live.get('bgp_up')}")
+    live = results['live'] or {'times': [], 'interfaces': {}, 'cpu': None}
+    gaps = [round(b - a, 1) for a, b in zip(live['times'], live['times'][1:])]
+    out.expect(sum(1.5 < g < 4 for g in gaps) >= 4, f'while somebody looks, the exporter sends every 2 seconds: {gaps}')
+    out.expect(live['cpu'] is not None and any(live['interfaces'].get('eth0', {}).get('rx', [])), f"with traffic and processor ({live['cpu']} %)")
     cost = results['cost']
     out.expect(cost.get('running', '0') != '0', 'the exporter stays running')
     out.expect(cost.get('percent', 99) < MOST_CPU, f"the exporter takes {cost.get('percent')} % of a core, CPU seconds: {cost}")

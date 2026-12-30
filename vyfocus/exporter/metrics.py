@@ -18,7 +18,7 @@ class Metric(NamedTuple):
 
 
 # part: (fields that tell its entries apart, metrics). LABELS has the labels that are called differently from the field
-LABELS = {('units', 'unit'): 'service', ('ranges', 'name'): 'pool', ('ipsec', 'name'): 'connection',
+LABELS = {('interfaces', 'name'): 'interface', ('units', 'unit'): 'service', ('ranges', 'name'): 'pool', ('ipsec', 'name'): 'connection',
           ('ipsec_tunnels', 'name'): 'tunnel'}
 TABLE = {
     'system': ((), [
@@ -30,6 +30,10 @@ TABLE = {
         Metric('vyos_config_unsaved_since_timestamp_seconds', G, 'unsaved',
                'When the oldest change was made that a restart would lose, 0 if there is none')]),
     'memory': ((), [Metric('vyos_memory_bytes', G, s, 'Memory', fixed=(('state', s),)) for s in ('total', 'available')]),
+    'processor': ((), [Metric('vyos_cpu_seconds_total', C, s, 'Time of all cores', fixed=(('mode', s),)) for s in ('busy', 'idle')]),
+    'interfaces': (('name',), [
+        Metric('vyos_interface_bytes_total', C, f, 'Traffic', fixed=(('direction', d),))
+        for f, d in (('received', 'receive'), ('sent', 'transmit'))]),
     'disk': ((), [Metric('vyos_filesystem_bytes', G, s, 'The disk with the config and the images', fixed=(('state', s),))
                   for s in ('size', 'used')]),
     'rules': (('family', 'ruleset', 'rule'), [
@@ -85,6 +89,7 @@ TABLE = {
 }
 SYSTEM = ('version', 'update', 'uptime', 'load', 'cores', 'unsaved')
 COLLECTED = 'vyos_exporter_collector_success'
+INTERVAL = 'X-Vyfocus-Interval'  # in the answer of vyfocus: seconds until it wants the next numbers
 OWN = {'seconds': ('vyos_exporter_last_run_seconds', G, 'Duration of the last collection'),
        'cpu': ('vyos_exporter_cpu_seconds_total', C, 'CPU time since the exporter started, with the commands it runs')}
 

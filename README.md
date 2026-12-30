@@ -111,7 +111,9 @@ python3 vyfocus.pyz strip config.boot | curl -H "Authorization: Bearer $TOKEN" -
 
 ![Start page with two routers](docs/routers.jpg)
 
-**Live numbers and graphs** of traffic, load and connections come from the exporters that VyOS includes, by way of your Prometheus:
+**Live traffic**, the load of the processor and the busiest firewall rules are on the overview as soon as the exporter in the next chapter runs. While somebody has that page open, it sends these every 2 seconds instead of every 10.
+
+**Graphs of the last hours and days** come from the exporters that VyOS includes, by way of your Prometheus:
 
 ```
 set service monitoring prometheus node-exporter listen-address 192.0.2.1
@@ -169,7 +171,7 @@ set system task-scheduler task vyfocus interval 1m
 
 It stays running. The scheduler only looks every minute whether it is still there, so leave the interval at `1m`. After an update of the file or its settings it starts again by itself, and it ends when you delete the task.
 
-**What it costs:** rule counters, leases, WireGuard, DNS, load, BGP and OSPF are cheap to read. The scripts behind the `show` commands of VyOS are not, so everything that needs them (services, IPsec, OpenVPN, VRRP, certificates, containers and so on) is read every 5 minutes, and within about a minute after an event that may have changed it. `vyos_exporter_cpu_seconds_total` tells how much CPU time it takes.
+**What it costs:** rule counters, leases, WireGuard, DNS, load, BGP and OSPF are cheap to read. The scripts behind the `show` commands of VyOS are not, so everything that needs them (services, IPsec, OpenVPN, VRRP, certificates, containers and so on) is read every 5 minutes, and within about a minute after an event that may have changed it. While somebody looks at the overview, it reads traffic, processor, memory and rule counters every 2 seconds, and nothing else more often. `vyos_exporter_cpu_seconds_total` tells how much CPU time it takes.
 
 Problems are in `journalctl -t vyfocus-exporter`. With [deploy/vyos-post-commit.sh](deploy/vyos-post-commit.sh) as commit hook, a new config arrives at once instead of a few seconds later.
 

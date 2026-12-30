@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 
 import pexpect
 
@@ -187,7 +188,8 @@ def main():
             server.stop()
 
     results |= {'refused': read(folder, 'refused').splitlines(), 'probes': json.loads(read(folder, 'probes.json') or '[]'),
-               'cost': json.loads(read(folder, 'cost.json') or '{}'), 'asked': json.loads(read(folder, 'answers.json') or '{}')}
+               'cost': json.loads(read(folder, 'cost.json') or '{}'), 'asked': json.loads(read(folder, 'answers.json') or '{}'),
+               'live': json.loads(read(folder, 'live.json') or 'null')}
     routers = Routers(server.data)
     names = routers.names()
     found = labs.judge(args.lab, results, routers.get(names[0]) if names else None, time.time())
@@ -234,6 +236,9 @@ def steps(router, files, server, stack):
     step('Waiting for the task scheduler')
     since = time.time()
     wait(router, lambda: reported(server.data, since + 5))
+    step('Looking at the live view')
+    with open(os.path.join(os.path.dirname(files), 'live.json'), 'w', encoding='utf-8') as f:
+        json.dump(look(server.data), f)
     router.do('sudo python3 /tmp/guest.py status', 300)
 
 
@@ -241,6 +246,20 @@ def wait(router, done):
     since = time.time()
     while time.time() < since + 200 * router.patience and not done():
         time.sleep(5)
+
+
+def look(data, seconds=26):
+    """Like the page, which asks every 2 seconds -> the last answer"""
+    name, found = Routers(data).names()[0], None
+    for _ in range(seconds // 2):
+        found = ask_json(f'http://127.0.0.1:{SERVER}/api/routers/{name}/live')
+        time.sleep(2)
+    return found
+
+
+def ask_json(url):
+    with urllib.request.urlopen(url, timeout=10) as r:
+        return json.load(r)
 
 
 def reported(data, since):

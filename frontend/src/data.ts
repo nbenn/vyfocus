@@ -111,8 +111,14 @@ export async function get<T>(path: string): Promise<T> {
   return answer.json()
 }
 
+export type Live = {
+  times: number[]; interfaces: Record<string, { rx: (number | null)[]; tx: (number | null)[] }>
+  cpu: number | null; memory: { total: number; available: number } | null
+  rules: { family: Family; ruleset: string; rule: string; action: string; packets: number }[]
+}
+
 /** Asks again every 10 seconds, as often as the exporter sends. An empty path asks nothing */
-export function useFetched<T>(path: string) {
+export function useFetched<T>(path: string, seconds = 10) {
   const [data, setData] = useState<T | undefined>(undefined)
   const [error, setError] = useState("")
   useEffect(() => {
@@ -120,9 +126,9 @@ export function useFetched<T>(path: string) {
     let current = true
     const load = () => get<T>(path).then((x) => { if (current) { setData(x); setError("") } }, (e) => { if (current) setError(e.message) })
     load()
-    const timer = setInterval(() => { if (!document.hidden) load() }, 10_000)
+    const timer = setInterval(() => { if (!document.hidden) load() }, seconds * 1000)
     return () => { current = false; clearInterval(timer) }
-  }, [path])
+  }, [path, seconds])
   return { data, error }
 }
 
