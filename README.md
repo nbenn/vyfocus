@@ -28,6 +28,17 @@ Secrets (passwords, keys, tokens) are removed as the first step, before anything
 | ![Network map](docs/map.jpg) | ![Events](docs/events.jpg) |
 | ![Service health](docs/health.jpg) | ![One device](docs/device.jpg) |
 
+## What to install
+
+| | for | needs |
+|---|---|---|
+| Container `ghcr.io/olmplane/vyfocus` | the [web version](#web-version) | Docker, k3s or similar |
+| `vyfocus-<version>-py3-none-any.whl` | the web version without containers, and [LLMs](#ask-an-llm) | Python 3.11 or newer |
+| `vyfocus.pyz` | [reports](#report-as-a-file), [comparisons](#compare) and [checks](#is-this-allowed) on the command line, not the web version | Python 3.11 or newer |
+| `vyfocus-exporter.pyz` | the [exporter](#the-exporter) on the router | nothing, VyOS has Python |
+
+The files are on the page of each [release](https://github.com/olmplane/vyfocus/releases), with checksums.
+
 ## Report as a file
 
 Download `vyfocus.pyz` from the [releases](https://github.com/olmplane/vyfocus/releases). It needs Python 3.11 or newer and nothing else.
@@ -72,6 +83,18 @@ One container, no database. [deploy/kubernetes.yaml](deploy/kubernetes.yaml) is 
 ```bash
 docker run -p 127.0.0.1:8080:8080 -v vyfocus:/data -e VYFOCUS_TOKEN=change-me ghcr.io/olmplane/vyfocus
 ```
+
+Without a container, install the Python package from the [releases](https://github.com/olmplane/vyfocus/releases). Installed straight from the git repository, the web page would be missing.
+
+```bash
+python3 -m venv vyfocus && vyfocus/bin/pip install './vyfocus-<version>-py3-none-any.whl[web]'
+```
+
+```bash
+VYFOCUS_DATA=/var/lib/vyfocus VYFOCUS_TOKEN=change-me vyfocus/bin/vyfocus serve
+```
+
+It listens on 127.0.0.1:8080; `--host` and `--port` change that.
 
 | Variable | |
 |---|---|

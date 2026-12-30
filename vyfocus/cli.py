@@ -47,7 +47,7 @@ def _mcp(args):
     try:
         from .assistant import Files, server
     except ImportError as e:
-        raise ConfigError(f'"mcp" needs the web packages: pip install "vyfocus[web]" ({e.name} is missing)') from None
+        raise ConfigError(f'"mcp" needs the web packages, see "What to install" in the README ({e.name} is missing)') from None
     trees = {os.path.splitext(os.path.basename(c))[0]: load_file(c) for c in args.config}
     server(Files(trees)).run('stdio')
     return 0
@@ -62,7 +62,7 @@ def _serve(args):
     try:
         from .server import run
     except ImportError as e:
-        raise ConfigError(f'"serve" needs the web packages: pip install "vyfocus[web]" ({e.name} is missing)') from None
+        raise ConfigError(f'"serve" needs the web packages, see "What to install" in the README ({e.name} is missing)') from None
     run(args.host, args.port)
     return 0
 

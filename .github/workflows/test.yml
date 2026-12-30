@@ -12,11 +12,15 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']  # of VyOS, and of the container
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python }}
 
       - name: Tests without any packages
         run: python3 -m unittest discover -s test -t .
@@ -33,9 +37,13 @@ jobs:
           python3 dist/vyfocus-exporter.pyz --version
           python3 -m venv /tmp/wheel
           /tmp/wheel/bin/pip install -q "$(ls "$PWD"/dist/*.whl)[web]"
-          cd /tmp
           /tmp/wheel/bin/vyfocus-exporter --version
-          /tmp/wheel/bin/python -c 'import vyfocus.server, vyfocus.report; vyfocus.report.page()'
+
+      - name: The server from the Python package
+        run: |
+          (cd /tmp && VYFOCUS_DATA=/tmp/data VYFOCUS_TOKEN=smoke exec /tmp/wheel/bin/vyfocus serve) &
+          bash test/smoke.sh http://127.0.0.1:8080 smoke
+          kill $!
 
       - name: Tests with the server
         run: |
@@ -43,6 +51,7 @@ jobs:
           python3 -m unittest discover -s test -t .
 
       - uses: actions/upload-artifact@v7
+        if: matrix.python == '3.11'
         with:
           name: dist
           path: dist
@@ -63,9 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t vyfocus .
-      - name: Does it start
+      - name: Does it work
         run: |
-          docker run --detach --name vyfocus -p 127.0.0.1:8080:8080 vyfocus
-          for _ in $(seq 20); do curl -sf http://127.0.0.1:8080/healthz && exit 0; sleep 1; done
-          docker logs vyfocus
-          exit 1
+          docker run --detach --name vyfocus -p 127.0.0.1:8080:8080 -e VYFOCUS_TOKEN=smoke vyfocus
+          bash test/smoke.sh http://127.0.0.1:8080 smoke || { docker logs vyfocus; exit 1; }
